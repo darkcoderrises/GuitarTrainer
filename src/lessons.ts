@@ -1,0 +1,5 @@
+export const lessons = [
+  { title:'Connect the pentatonic shapes', concept:'The A minor pentatonic scale has five notes. Its two-fret squares and three-fret rectangles reappear in every position.', prompt:'Play the gold A roots in position 1. Then switch to position 2 and find the notes both positions share.', action:'Show position 1', position:1, triad:false },
+  { title:'Find a triad inside a position', concept:'An A minor triad uses three notes from A minor pentatonic: A, C, and E. Moving those notes to other strings changes the voicing.', prompt:'Play a shape with A in the bass, then compare it with a shape that has C or E in the bass.', action:'Explore Am shapes', position:1, triad:true },
+  { title:'Move a phrase across the neck', concept:'Two different fret locations can produce the same pitch. A new fingering can preserve the melody while putting it under a different part of your hand.', prompt:'Record three or four notes in position 1. Try a new destination and compare the original and mapped phrases.', action:'Open the phrase recorder', position:1, triad:false },
+] as const

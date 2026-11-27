@@ -7,10 +7,10 @@ export type Layers = {names:boolean; degrees:boolean; roots:boolean; square:bool
 type Props = {
   tuning:number[]; frets:number; root:number; chordRoot:number; detectionRoot:number; positions:Position[]; neighbors:Position[];
   degreeMap:Map<number,string>; names:Map<number,string>; layers:Layers; selected:Set<string>;
-  allowedScale:Set<string>; range?:[number,number]; playing:Set<string>; chordTones:number[]; voiced:Set<string>; onNote:(note:Note)=>void
+  allowedScale:Set<string>; range?:[number,number]; phraseMarks:Map<string,number[]>; scopeChord:boolean; playing:Set<string>; chordTones:number[]; voiced:Set<string>; onNote:(note:Note)=>void
 }
 
-export function Board({tuning,frets,root,chordRoot,detectionRoot,positions,neighbors,degreeMap,names,layers,selected,playing,chordTones,voiced,onNote,allowedScale,range}:Props) {
+export function Board({tuning,frets,root,chordRoot,detectionRoot,positions,neighbors,degreeMap,names,layers,selected,playing,chordTones,voiced,onNote,allowedScale,range,phraseMarks,scopeChord}:Props) {
   const clip = useId()
   const width = 1100
   const cell = (width-94)/frets
@@ -65,12 +65,13 @@ export function Board({tuning,frets,root,chordRoot,detectionRoot,positions,neigh
       const scale = actualScale(note)
       const chosen = selected.has(key)
       const sounding = playing.has(key)
-      const chord = layers.chord && chordTones.includes(pitch)
+      const phrase = phraseMarks.get(key)
+      const chord = layers.chord && chordTones.includes(pitch) && (!scopeChord || scale)
       const voice = chord && voiced.has(key)
       const tonic = layers.roots && ((scale && pitch===root) || (chord && pitch===chordRoot) || (chosen && layers.selected && pitch===detectionRoot))
       const kind = kindByNote.get(key)
       const activeKind = kind && layers[kind] ? kind : ''
-      const marker = scale || chord || (chosen && layers.selected) || sounding
+      const marker = scale || chord || (chosen && layers.selected) || sounding || !!phrase
       const name = names.get(pitch) ?? pitchName(pitch)
       const showDegree = scale && layers.degrees
       const aria = name+octave(note.midi)+', string '+(6-note.string)+', fret '+note.fret+', MIDI '+note.midi
@@ -92,6 +93,7 @@ export function Board({tuning,frets,root,chordRoot,detectionRoot,positions,neigh
           <circle className={['marker',activeKind,tonic?'tonic':'',sounding?'sounding':''].join(' ')} r={scale||voice?11.8:chord?6:10}/>
           {chord && <circle className={voice?'voicing-ring':'chord-ring'} r={voice?15:scale?14:7}/>}
           {chosen && layers.selected && <circle className="selected-ring" r="15.8"/>}
+          {phrase && <><circle className="phrase-ring" r="17.2"/><text className="phrase-number" x="13" y="-13">{phrase[0]}{phrase.length>1?'+':''}</text></>}
           {layers.names && (scale||voice||(chosen&&layers.selected)||sounding) && <text className="note-text" y={showDegree?-3:0}>{name}</text>}
           {showDegree && <text className={'degree-text '+(!layers.names?'solo':'')} y={layers.names?6:0}>{degreeMap.get(pitch)}</text>}
         </>}
