@@ -1,0 +1,91 @@
+name: Publish Fretlab
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build -- --base=/GuitarTrainer/
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        id: upload
+        with:
+          path: dist
+      - name: Deploy uploaded artifact
+        id: deploy
+        uses: actions/github-script@v9
+        env:
+          PAGES_ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        with:
+          script: |
+            const artifactId = Number(process.env.PAGES_ARTIFACT_ID)
+            if (!Number.isSafeInteger(artifactId) || artifactId <= 0) {
+              throw new Error('Pages artifact upload did not return an ID')
+            }
+
+            const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
+            let artifact
+            for (let attempt = 0; attempt < 15; attempt++) {
+              try {
+                const { data } = await github.request('GET /repos/{owner}/{repo}/actions/artifacts/{artifact_id}', {
+                  ...context.repo,
+                  artifact_id: artifactId,
+                })
+                artifact = data
+                break
+              } catch (error) {
+                if (error.status !== 404) throw error
+                await wait(2000)
+              }
+            }
+            if (!artifact || artifact.expired || artifact.name !== 'github-pages') {
+              throw new Error('The uploaded Pages artifact could not be verified')
+            }
+
+            const deployment = await github.request('POST /repos/{owner}/{repo}/pages/deployments', {
+              ...context.repo,
+              artifact_id: artifactId,
+              pages_build_version: context.sha,
+              oidc_token: await core.getIDToken(),
+            })
+            const { id, page_url } = deployment.data
+            core.setOutput('page_url', page_url)
+
+            const deadline = Date.now() + 600_000
+            const failures = new Set(['deployment_failed', 'deployment_content_failed', 'deployment_cancelled', 'deployment_lost'])
+            while (Date.now() < deadline) {
+              const { data } = await github.request('GET /repos/{owner}/{repo}/pages/deployments/{pages_deployment_id}', {
+                ...context.repo,
+                pages_deployment_id: id,
+              })
+              if (data.status === 'succeed') {
+                core.info('Published to ' + page_url)
+                return
+              }
+              if (failures.has(data.status)) throw new Error('GitHub Pages returned ' + data.status)
+              await wait(5000)
+            }
+            throw new Error('GitHub Pages did not finish deploying within 10 minutes')
