@@ -1,17 +1,23 @@
-import { useId } from 'react'
+import { useId, type CSSProperties } from 'react'
 import { blocks, type Position } from './geometry'
 import { fretboard, noteKey, type Note } from './fretboard'
 import { octave, pc, pitchName } from './theory'
 
 export type Layers = {names:boolean; degrees:boolean; roots:boolean; square:boolean; rectangle:boolean; chord:boolean; selected:boolean; bounds:boolean}
 type Props = {
-  tuning:number[]; frets:number; root:number; chordRoot:number; detectionRoot:number; positions:Position[]; neighbors:Position[];
+  tuning:number[]; frets:number; root:number; detectionRoot:number; positions:Position[]; neighbors:Position[];
   degreeMap:Map<number,string>; names:Map<number,string>; layers:Layers; selected:Set<string>;
-  allowedScale:Set<string>; range?:[number,number]; phraseMarks:Map<string,number[]>; scopeChord:boolean; playing:Set<string>; chordTones:number[]; voiced:Set<string>; onNote:(note:Note)=>void
+  allowedScale:Set<string>; range?:[number,number]; phraseMarks:Map<string,number[]>; allowedChord?:Set<string>; playing:Set<string>; chordDegrees:Map<number,string>; voiced:Set<string>; onNote:(note:Note)=>void
 }
 
-export function Board({tuning,frets,root,chordRoot,detectionRoot,positions,neighbors,degreeMap,names,layers,selected,playing,chordTones,voiced,onNote,allowedScale,range,phraseMarks,scopeChord}:Props) {
+const degreeColors:Record<string,string> = {'1':'#e7b1ff','2':'#abd4ff','3':'#ffc276','4':'#c6d988','5':'#80ead8','6':'#e4a6c6','7':'#aebcff','9':'#abd4ff','11':'#c6d988','13':'#e4a6c6'}
+const degreeNames:Record<string,string> = {'1':'Root','2':'Second','3':'Third','4':'Fourth','5':'Fifth','6':'Sixth','7':'Seventh','9':'Ninth','11':'Eleventh','13':'Thirteenth'}
+const degreeNumber=(label:string)=>label.replace(/[^0-9]/g,'')
+const degreeStyle=(degree:string)=>({'--tone-color':degreeColors[degreeNumber(degree)]??'#edcaff'}) as CSSProperties
+
+export function Board({tuning,frets,root,detectionRoot,positions,neighbors,degreeMap,names,layers,selected,playing,chordDegrees,voiced,onNote,allowedScale,range,phraseMarks,allowedChord}:Props) {
   const clip = useId()
+  const chordFocus = layers.chord && chordDegrees.size > 0
   const width = 1100
   const cell = (width-94)/frets
   const nut = 67
@@ -23,7 +29,7 @@ export function Board({tuning,frets,root,chordRoot,detectionRoot,positions,neigh
   }
   const point = (note:Note) => x(note.fret)+','+y(note.string)
   const actualScale = (note:Note) => allowedScale.has(noteKey(note))
-  return <div className="board-scroll"><svg className="board" viewBox={'0 0 '+width+' 297'} aria-label="Interactive six-string fretboard">
+  return <div className={chordFocus?"board-layout with-legend":"board-layout"}><div className="board-scroll"><svg className="board" viewBox={'0 0 '+width+' 297'} aria-label="Interactive six-string fretboard">
     <defs><clipPath id={clip}><rect x="37" y="38" width={nut+frets*cell-37} height="224"/></clipPath></defs>
     <rect className="neck" x={nut} y="39" width={frets*cell} height="221" rx="3"/>
     {Array.from({length:frets+1},(_,i)=><g key={i}>
@@ -51,7 +57,7 @@ export function Board({tuning,frets,root,chordRoot,detectionRoot,positions,neigh
         const left = rows.map(row=>row.notes[0])
         const right = rows.map(row=>row.notes[1]).reverse()
         const key = position.anchor+':'+i
-        return <g className={'geometry '+kind} key={key}>
+        return <g className={'geometry '+kind+(chordFocus?' under-chord':'')} key={key}>
           {rows.length===1
             ? <line x1={x(left[0].fret)} x2={x(right[0].fret)} y1={y(left[0].string)} y2={y(left[0].string)}/>
             : <polygon points={[...left,...right].map(point).join(' ')}/>}
@@ -66,17 +72,19 @@ export function Board({tuning,frets,root,chordRoot,detectionRoot,positions,neigh
       const chosen = selected.has(key)
       const sounding = playing.has(key)
       const phrase = phraseMarks.get(key)
-      const chord = layers.chord && chordTones.includes(pitch) && (!scopeChord || scale)
+      const chordDegree = chordDegrees.get(pitch)
+      const chord = layers.chord && !!chordDegree && (!allowedChord || allowedChord.has(key))
       const voice = chord && voiced.has(key)
-      const tonic = layers.roots && ((scale && pitch===root) || (chord && pitch===chordRoot) || (chosen && layers.selected && pitch===detectionRoot))
+      const chordRadius = voice ? 14.4 : 9.7
+      const tonic = layers.roots && !chordFocus && ((scale && pitch===root) || (chosen && layers.selected && pitch===detectionRoot))
       const kind = kindByNote.get(key)
-      const activeKind = kind && layers[kind] ? kind : ''
+      const activeKind = kind ? (layers[kind] ? kind : '') : scale ? 'extra' : ''
       const marker = scale || chord || (chosen && layers.selected) || sounding || !!phrase
       const name = names.get(pitch) ?? pitchName(pitch)
-      const showDegree = scale && layers.degrees
-      const aria = name+octave(note.midi)+', string '+(6-note.string)+', fret '+note.fret+', MIDI '+note.midi
-      return <g key={key} className="hit" transform={'translate('+x(note.fret)+' '+y(note.string)+')'} role="button" tabIndex={note.fret===0?0:-1}
-        aria-label={aria} aria-pressed={chosen} data-note={key} onClick={()=>onNote(note)}
+      const showDegree = scale && layers.degrees && !chordFocus
+      const aria = name+octave(note.midi)+', string '+(6-note.string)+', fret '+note.fret+', MIDI '+note.midi+(chord?', chord degree '+chordDegree:'')
+      return <g key={key} className={'hit'+(chordFocus&&scale&&!chord&&!sounding?' scale-reference':'')} transform={'translate('+x(note.fret)+' '+y(note.string)+')'} role="button" tabIndex={note.fret===0?0:-1}
+        aria-label={aria} aria-pressed={chosen} style={chord&&chordDegree?degreeStyle(chordDegree):undefined} data-chord-degree={chord?chordDegree:undefined} data-note={key} onClick={()=>onNote(note)}
         onKeyDown={e=>{
           if (e.key==='Enter'||e.key===' ') {e.preventDefault();onNote(note);return}
           const movement: Record<string,[number,number]> = {ArrowLeft:[0,-1],ArrowRight:[0,1],ArrowUp:[1,0],ArrowDown:[-1,0]}
@@ -90,15 +98,27 @@ export function Board({tuning,frets,root,chordRoot,detectionRoot,positions,neigh
         <title>{aria}</title><rect className="target" x={-cell*.49} y="-18" width={cell*.98} height="36" rx="5"/>
         {!marker && layers.names && <text className="note-text hover-note">{name}</text>}
         {marker && <>
-          <circle className={['marker',activeKind,tonic?'tonic':'',sounding?'sounding':''].join(' ')} r={scale||voice?11.8:chord?6:10}/>
-          {chord && <circle className={voice?'voicing-ring':'chord-ring'} r={voice?15:scale?14:7}/>}
-          {chosen && layers.selected && <circle className="selected-ring" r="15.8"/>}
+          <circle className={['marker',chordFocus&&chord?'chord-reference':activeKind,tonic?'tonic':'',voice?'active-voice':'',sounding?'sounding':''].join(' ')} r={chordFocus&&!voice&&!sounding?(chord?7:4.5):scale||voice?11.8:10}/>
+          {chord && <>
+            <circle className="chord-ring-backdrop" r={chordRadius}/>
+            <circle className={voice?'voicing-ring':'chord-ring'} r={chordRadius}/>
+          </>}
+          {chosen && layers.selected && (chordFocus
+            ? <circle className="selection-reference" cx="11" cy="10" r="2.4"/>
+            : <circle className="selected-ring" r="15.8"/>)}
           {phrase && <><circle className="phrase-ring" r="17.2"/><text className="phrase-number" x="13" y="-13">{phrase[0]}{phrase.length>1?'+':''}</text></>}
-          {layers.names && (scale||voice||(chosen&&layers.selected)||sounding) && <text className="note-text" y={showDegree?-3:0}>{name}</text>}
+          {layers.names && (voice||sounding||!chordFocus&&(scale||chosen&&layers.selected)) && <text className="note-text" y={showDegree?-3:0}>{name}</text>}
           {showDegree && <text className={'degree-text '+(!layers.names?'solo':'')} y={layers.names?6:0}>{degreeMap.get(pitch)}</text>}
         </>}
       </g>
     })}
     <text x="17" y="285" className="board-caption">STRING</text><text x={width-27} y="285" textAnchor="end" className="board-caption">FRET</text>
   </svg></div>
+    {chordFocus&&<aside className="chord-degree-legend" aria-label="Chord degree colors">
+      <h2>Chord tones</h2>
+      {Array.from(new Set(chordDegrees.values())).map(degree=><div key={degree} style={degreeStyle(degree)}>
+        <span className="degree-swatch">{degree}</span><span>{degreeNames[degreeNumber(degree)]??degree}</span>
+      </div>)}
+    </aside>}
+  </div>
 }

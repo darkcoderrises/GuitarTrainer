@@ -1,7 +1,7 @@
 import { frequency } from './theory'
 import type { Note } from './fretboard'
 
-export type Step = {notes: Note[]; at: number; duration: number}
+export type Step = {notes: Note[]; at: number; duration: number; marker?: number}
 export class GuitarAudio {
   private context?: AudioContext
   private master?: GainNode
@@ -16,7 +16,7 @@ export class GuitarAudio {
   private repeat = false
   private volume = .65
   private generation = 0
-  private notify: (notes: Note[], state: 'playing'|'paused'|'stopped')=>void
+  private notify: (notes: Note[], state: 'playing'|'paused'|'stopped', marker?: number)=>void
   constructor(notify: GuitarAudio['notify']) { this.notify = notify }
   private async unlock() {
     if (!this.context) {
@@ -117,7 +117,7 @@ export class GuitarAudio {
           const step = this.steps[index%this.steps.length]
           if (step.at+Math.floor(index/this.steps.length)*this.cycle > time) break
           this.shown++
-          this.notify(step.notes,'playing')
+          this.notify(step.notes,'playing',step.marker)
         }
         if (!this.repeat && time>=this.cycle) this.stop()
       }

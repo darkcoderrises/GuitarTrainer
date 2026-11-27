@@ -63,25 +63,28 @@ export function bestPhraseRegion(steps: PhraseStep[], regions: Region[], transpo
   return best
 }
 
-export function positionChordShapes(regions: Region[], pitches: number[], root: number) {
+export function positionChordShapes(regions: Region[], pitches: number[], root: number, allowDoublings = false) {
   if(pitches.length<2) return []
   const shapes=new Map<string,Note[]>()
   for(const region of regions) {
-    const options=pitches.map(pitch=>region.notes.filter(note=>pc(note.midi)===pitch))
-    function collect(index: number, current: Note[]) {
-      if(index===options.length) {
-        const ordered=[...current].sort((a,b)=>a.string-b.string)
-        shapes.set(ordered.map(noteKey).join(','),ordered)
+    const options=Array.from({length:6},(_,string)=>region.notes.filter(note=>note.string===string&&pitches.includes(pc(note.midi))))
+    function collect(string: number, current: Note[], remaining: number[]) {
+      if(remaining.length>options.length-string)return
+      if(string===options.length) {
+        if(!remaining.length)shapes.set(current.map(noteKey).join(','),current)
         return
       }
-      for(const note of options[index]){
-        if(!current.some(other=>other.string===note.string))collect(index+1,[...current,note])
+      collect(string+1,current,remaining)
+      for(const note of options[string]){
+        const pitch=pc(note.midi)
+        if(allowDoublings||remaining.includes(pitch))
+          collect(string+1,[...current,note],remaining.filter(p=>p!==pitch))
       }
     }
-    collect(0,[])
+    collect(0,[],pitches)
   }
   const bass=(notes:Note[])=>pc(Math.min(...notes.map(n=>n.midi)))
   const width=(notes:Note[])=>Math.max(...notes.map(n=>n.fret))-Math.min(...notes.map(n=>n.fret))
-  return [...shapes.values()].sort((a,b)=>Number(bass(b)===root)-Number(bass(a)===root) || width(a)-width(b)
+  return [...shapes.values()].sort((a,b)=>Number(bass(b)===root)-Number(bass(a)===root) || a.length-b.length || width(a)-width(b)
     || Math.min(...a.map(n=>n.fret))-Math.min(...b.map(n=>n.fret)))
 }

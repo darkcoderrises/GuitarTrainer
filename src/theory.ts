@@ -4,10 +4,14 @@ export const octave = (midi: number) => Math.floor(midi / 12) - 1
 export const sharp = 'C C♯ D D♯ E F F♯ G G♯ A A♯ B'.split(' ')
 export const flat = 'C D♭ D E♭ E F G♭ G A♭ A B♭ B'.split(' ')
 export const roots = sharp.flatMap((name, i) => flat[i] === name ? [name] : [name, flat[i]])
-export const rootPitch = (name: string) => Math.max(sharp.indexOf(name), flat.indexOf(name))
 export const pitchName = (pitch: number, flats = false) => (flats ? flat : sharp)[pc(pitch)]
 const letters = 'CDEFGAB'
 const natural = [0, 2, 4, 5, 7, 9, 11]
+export function rootPitch(name: string) {
+  if (!/^[CDEFGAB](?:♯+|♭+)?$/.test(name)) return -1
+  const offset = name[1] === '♭' ? 1-name.length : name.length-1
+  return pc(natural[letters.indexOf(name[0])] + offset)
+}
 export function spell(root: string, interval: number, degree: string) {
   const letter = (letters.indexOf(root[0]) + Number(degree.replace(/[^0-9]/g, '')) - 1) % 7
   const offset = pc(rootPitch(root) + interval - natural[letter] + 6) - 6
@@ -48,6 +52,19 @@ export const chords = [
   formula('Half-diminished 7', [0,3,6,10], '1 ♭3 ♭5 ♭7', 'm7♭5'),
   formula('Diminished 7', [0,3,6,9], '1 ♭3 ♭5 ♭♭7', 'dim7'),
   formula('Dominant 13', [0,4,7,10,14,21], '1 3 5 ♭7 9 13', '13'),
+  formula('Minor major 7', [0,3,7,11], '1 ♭3 5 7', 'm(maj7)'),
+  formula('Augmented major 7', [0,4,8,11], '1 3 ♯5 7', 'aug(maj7)'),
+  formula('Dominant 7 sus4', [0,5,7,10], '1 4 5 ♭7', '7sus4'),
+  formula('Dominant 7 flat 5', [0,4,6,10], '1 3 ♭5 ♭7', '7♭5'),
+  formula('Dominant 7 sharp 5', [0,4,8,10], '1 3 ♯5 ♭7', '7♯5'),
+  formula('Dominant 7 flat 9', [0,4,7,10,13], '1 3 5 ♭7 ♭9', '7♭9'),
+  formula('Dominant 7 sharp 9', [0,4,7,10,15], '1 3 5 ♭7 ♯9', '7♯9'),
+  formula('Dominant 9 sharp 11', [0,4,7,10,14,18], '1 3 5 ♭7 9 ♯11', '9♯11'),
+  formula('Major 7 sharp 11', [0,4,7,11,18], '1 3 5 7 ♯11', 'maj7♯11'),
+  formula('Minor 11', [0,3,7,10,14,17], '1 ♭3 5 ♭7 9 11', 'm11'),
+  formula('Dominant 11', [0,4,7,10,14,17], '1 3 5 ♭7 9 11', '11'),
+  formula('Major 13', [0,4,7,11,14,21], '1 3 5 7 9 13', 'maj13'),
+  formula('Minor 13', [0,3,7,10,14,21], '1 ♭3 5 ♭7 9 13', 'm13'),
 ]
 export type Formula = ReturnType<typeof formula>
 export const tones = (root: number, type: Formula) => type.semitones.map(n => pc(root + n))

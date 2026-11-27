@@ -10,7 +10,7 @@ export type Note = { string: number; fret: number; midi: number }
 export const noteAt = (tuning: number[], string: number, fret: number): Note => ({string,fret,midi:tuning[string]+fret})
 export const noteKey = ({string,fret}: Note) => string + ':' + fret
 export const fretboard = (tuning: number[], frets: number) => tuning.flatMap((_, string) => Array.from({length:frets+1}, (_,fret) => noteAt(tuning,string,fret)))
-export function voicings(tuning: number[], frets: number, root: number, type: Formula, wanted = tones(root,type)) {
+export function voicings(tuning: number[], frets: number, root: number, type: Formula, wanted = tones(root,type), all = false) {
   const found = new Map<string, Note[]>()
   for (let start = 1; start <= frets; start++) {
     const options = tuning.map((_, string) =>
@@ -34,6 +34,7 @@ export function voicings(tuning: number[], frets: number, root: number, type: Fo
       + gaps * 2 - notes.length * .36 + (pc(Math.min(...notes.map(n=>n.midi)))===root ? 0 : 1.4)
   }
   const ordered = [...found.values()].sort((a,b)=>rank(a)-rank(b))
+  if(all)return ordered
   const groups = wanted.map(p=>ordered.filter(ns=>pc(Math.min(...ns.map(n=>n.midi)))===p))
   const useful = new Set(groups.flatMap(group=>group.slice(0,4)))
   for (let fret=0; fret<=frets; fret+=4) {

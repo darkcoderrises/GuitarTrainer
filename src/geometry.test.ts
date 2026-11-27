@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { blocks, pentatonicPositions } from './geometry'
-import { noteKey, tunings } from './fretboard'
+import { blocks, closestScalePosition, pentatonicPositions, scalePositionNotes, usesMinorCore } from './geometry'
+import { fretboard, noteKey, tunings } from './fretboard'
 import { pc, scales, tones } from './theory'
 
 describe('pentatonic geometry',()=>{
@@ -36,4 +36,62 @@ describe('pentatonic geometry',()=>{
       }
     }
   })
+})
+
+it('uses the matching pentatonic foundation and includes exactly the adjacent scale notes on each string',()=>{
+  const tuning=tunings.Standard
+  const neck=fretboard(tuning,22)
+  for (const scale of scales) {
+    const minor=usesMinorCore(scale)
+    const scalePitches=tones(9,scale)
+    const core=tones(9,scales[minor?0:1])
+    assert.ok(core.every(pitch=>scalePitches.includes(pitch)),scale.label)
+    const position=pentatonicPositions(tuning,22,9,minor).find(p=>p.number===1&&p.anchor>=0)!
+    const notes=scalePositionNotes(position,neck,scalePitches,core)
+    const coreNotes=position.rows.flatMap(row=>row.notes)
+    assert.deepEqual(notes.filter(note=>core.includes(pc(note.midi))).map(noteKey),coreNotes.map(noteKey))
+    assert.deepEqual(new Set(notes.map(note=>pc(note.midi))),new Set(scalePitches))
+    const expected=neck.filter(note=>{
+      if(!scalePitches.includes(pc(note.midi))||core.includes(pc(note.midi)))return false
+      const row=position.rows[note.string].notes
+      if(note.fret<row[0].fret-1 || note.fret>row[1].fret+1)return false
+      return row.some(anchor=>{
+        const lower=Math.min(note.midi,anchor.midi)
+        const upper=Math.max(note.midi,anchor.midi)
+        return !Array.from({length:upper-lower-1},(_,i)=>lower+i+1).some(midi=>scalePitches.includes(pc(midi)))
+      })
+    })
+    assert.deepEqual(notes.filter(note=>!core.includes(pc(note.midi))).map(noteKey),expected.map(noteKey))
+  }
+})
+
+it('includes G sharp beside the G-string root in A major position 1',()=>{
+  const tuning=tunings.Standard
+  const position=pentatonicPositions(tuning,22,9,false).find(p=>p.number===1&&p.anchor===2)!
+  const notes=scalePositionNotes(position,fretboard(tuning,22),tones(9,scales[2]),tones(9,scales[1]))
+  assert.deepEqual(notes.filter(n=>n.string===3&&n.fret<=2).map(n=>[n.fret,n.midi]),[[1,56],[2,57]])
+  assert.ok(!notes.some(n=>n.string===2&&n.fret===0))
+  assert.ok(!notes.some(n=>n.string===2&&n.fret===6))
+})
+
+it('includes B and F beside the pentatonic notes in A natural minor position 1',()=>{
+  const tuning=tunings.Standard
+  const position=pentatonicPositions(tuning,22,9,true).find(p=>p.number===1&&p.anchor===5)!
+  const notes=scalePositionNotes(position,fretboard(tuning,22),tones(9,scales[3]),tones(9,scales[0]))
+  assert.ok(notes.some(n=>n.string===0&&n.fret===7&&n.midi===47))
+  assert.ok(notes.some(n=>n.string===1&&n.fret===8&&n.midi===53))
+  assert.ok(notes.some(n=>n.string===4&&n.fret===6&&n.midi===65))
+})
+
+it('opens a suggested scale in the position copy containing nearby selected frets',()=>{
+  const tuning=tunings.Standard
+  const neck=fretboard(tuning,22)
+  const positions=pentatonicPositions(tuning,22,9,true)
+  const pitches=tones(9,scales[0])
+  const selected=neck.filter(n=>['0:17','0:20','1:19'].includes(noteKey(n)))
+  const closest=closestScalePosition(positions,neck,pitches,pitches,selected)
+  assert.equal(closest?.anchor,17)
+  assert.equal(closest?.number,1)
+  const other=neck.filter(n=>['0:8','0:10','1:10'].includes(noteKey(n)))
+  assert.equal(closestScalePosition(positions,neck,pitches,pitches,other)?.number,2)
 })

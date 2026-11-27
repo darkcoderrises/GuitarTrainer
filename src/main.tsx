@@ -1,404 +1,375 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Board, type Layers } from './Board'
-import { GuitarAudio, type Step } from './audio'
-import { fretboard, noteAt, noteKey, tunings, voicings, type Note } from './fretboard'
-import { pentatonicPositions } from './geometry'
-import { chords, chordsInScale, containingScales, detect, intervalName, inversion, octave, pc, pitchName, rootPitch, roots, scales, spelled, tones, type Formula } from './theory'
-import { lessons } from './lessons'
-import { bestPhraseRegion, placePhrase, positionChordShapes, positionRegions, type PhraseMode, type PhraseStep } from './practice'
+import { Controls, ProgressionCard } from './Controls'
+import { GuitarAudio } from './audio'
+import { fretboard, noteKey, tunings, voicings, type Note } from './fretboard'
+import { closestScalePosition, pentatonicPositions, scalePositionNotes, usesMinorCore, type Position } from './geometry'
+import { positionChordShapes } from './practice'
+import { progressionChords, progressionPlayback, progressions, type ProgressionPlayback } from './progressions'
+import { chooseVoicingSpread, defaultVoicingFilter, isPlayableVoicing, nearbyProgressionVoicings, progressionVoicings, voicingKey } from './progressionVoicings'
+import { chords, chordsInScale, containingScales, detect, inversion, pc, pitchName, rootPitch, scales, spelled, tones, type Formula } from './theory'
+import { decodeSavedProgressions, savedProgressionStorage, type SavedProgression } from './savedProgressions'
 import './style.css'
 
-function Select({label,value,onChange,children}: {label:string;value:string|number;onChange:(value:string)=>void;children:ReactNode}) {
-  return <label className="field"><span>{label}</span><select value={value} onChange={e=>onChange(e.target.value)}>{children}</select></label>
+const tuning=tunings.Standard
+const frets=22
+const neck=fretboard(tuning,frets)
+const layers:Layers={names:true,degrees:true,roots:true,square:true,rectangle:true,chord:true,selected:true,bounds:false}
+const keys=(notes:Note[])=>new Set(notes.map(noteKey))
+const positionKey=(p:Position)=>p.number+':'+p.anchor
+const emptyMarks=new Map<string,number[]>()
+const inPosition=(position:Position)=>{
+  const frets=position.rows.flatMap(row=>row.notes.map(note=>note.fret))
+  const first=Math.min(...frets),last=Math.max(...frets)
+  return neck.filter(note=>note.fret>=first&&note.fret<=last)
 }
-const initialLayers: Layers = {names:true,degrees:true,roots:true,square:true,rectangle:true,chord:true,selected:true,bounds:false}
-const labels: Record<keyof Layers,string> = {names:'Note names',degrees:'Scale degrees',roots:'Roots',square:'Square',rectangle:'Rectangle',chord:'Chord tones',selected:'Selected notes',bounds:'Position boundaries'}
-const modes = ['Full','Pattern','Practice'] as const
-const tabs = ['Selection','Scale','Chords','Theory'] as const
-const workspaces = ['Lessons','Phrase','Chord shapes','Explore'] as const
-type ChordChoice = {root:string;type:Formula;missing:number[]}
-type Action = 'Notes'|'Chord'|'Arpeggio'|'Scale'|'Phrase'|'Shape'
-
-function readPhrase(): PhraseStep[] {
+type Chord={pitch:number; label:string; type:Formula; missing:number[]}
+type ProgressionEdits=Record<string,{position:string;voicing:string}>
+const progressionStorage='fretlab-progression-voicings'
+function readProgressionEdits():ProgressionEdits {
   try {
-    const raw:unknown = JSON.parse(localStorage.getItem('fretlab-phrase') ?? '[]')
-    return Array.isArray(raw) ? raw.filter(step=>step?.note && Number.isFinite(step.note.midi) && Number.isFinite(step.at)).slice(0,64) : []
-  } catch { return [] }
+    const saved:unknown=JSON.parse(localStorage.getItem(progressionStorage)??'{}')
+    if(!saved||typeof saved!=='object'||Array.isArray(saved))return {}
+    return Object.fromEntries(Object.entries(saved).filter(([,edit])=>typeof edit?.position==='string'&&typeof edit?.voicing==='string'))
+  }catch{return {}}
 }
 
 function App() {
-  const [root,setRoot] = useState('A')
-  const [scaleIndex,setScale] = useState(0)
-  const [tuningName,setTuning] = useState<keyof typeof tunings>('Standard')
-  const [frets,setFrets] = useState(22)
-  const [position,setPosition] = useState(0)
-  const [mode,setMode] = useState<typeof modes[number]>('Full')
-  const [layers,setLayers] = useState(initialLayers)
-  const [chosen,setChosen] = useState<Note[]>([])
-  const [workspace,setWorkspace] = useState<typeof workspaces[number]>('Lessons')
-  const [lesson,setLesson] = useState(0)
-  const [recordStart,setRecordStart] = useState<number>()
-  const [phrase,setPhrase] = useState<PhraseStep[]>(readPhrase)
-  const [phraseMode,setPhraseMode] = useState<PhraseMode>('exact')
-  const [phraseTarget,setPhraseTarget] = useState('')
-  const [transpose,setTranspose] = useState(0)
-  const [recordedTiming,setRecordedTiming] = useState(false)
-  const [useMapped,setUseMapped] = useState(true)
-  const [shapeFilter,setShapeFilter] = useState('')
-  const [shapeIndex,setShapeIndex] = useState(0)
-  const [tab,setTab] = useState<typeof tabs[number]>('Scale')
-  const [manualRoot,setManualRoot] = useState('')
-  const [chord,setChord] = useState<ChordChoice>()
-  const [voice,setVoice] = useState(0)
-  const [chordView,setChordView] = useState<'within'|'containing'>('within')
-  const [action,setAction] = useState<Action>('Scale')
-  const [direction,setDirection] = useState('Ascending')
-  const [strum,setStrum] = useState('Together')
-  const [strumMs,setStrumMs] = useState(35)
-  const [duration,setDuration] = useState(350)
-  const [bpm,setBpm] = useState(96)
-  const [volume,setVolume] = useState(65)
-  const [loop,setLoop] = useState(false)
-  const [scaleStart,setScaleStart] = useState('')
-  const [playing,setPlaying] = useState<Note[]>([])
-  const [status,setStatus] = useState<'playing'|'paused'|'stopped'>('stopped')
-  const [audio] = useState(()=>new GuitarAudio((notes,state)=>{setPlaying(notes);setStatus(state)}))
+  const [root,setRoot]=useState('')
+  const [scaleIndex,setScaleIndex]=useState(0)
+  const [scaleOn,setScaleOn]=useState(false)
+  const [chordOn,setChordOn]=useState(false)
+  const [wholeChord,setWholeChord]=useState(false)
+  const [bassChoice,setBassChoice]=useState<number>()
+  const [voiceIndex,setVoiceIndex]=useState(0)
+  const [position,setPosition]=useState('')
+  const [selected,setSelected]=useState<Note[]>([])
+  const [chord,setChord]=useState<Chord>()
+  const [chordDegree,setChordDegree]=useState<number>()
+  const [progressionOn,setProgressionOn]=useState(false)
+  const [preset,setPreset]=useState(0)
+  const [progressionTempo,setProgressionTempo]=useState(96)
+  const [progressionMode,setProgressionMode]=useState<ProgressionPlayback>('chords')
+  const [progressionLoop,setProgressionLoop]=useState(true)
+  const [savedProgressions,setSavedProgressions]=useState(()=>{
+    try{return decodeSavedProgressions(localStorage.getItem(savedProgressionStorage)??'[]')}catch{return []}
+  })
+  const [newlySaved,setNewlySaved]=useState<string>()
+  const [savedPlayback,setSavedPlayback]=useState<{id:string;bar:number}>()
+  const savedPlaybackId=useRef<string|undefined>(undefined)
+  const [bar,setBar]=useState(0)
+  const [editingBar,setEditingBar]=useState<number>()
+  const [voicingFilter,setVoicingFilter]=useState(defaultVoicingFilter)
+  const [progressionEdits,setProgressionEdits]=useState<ProgressionEdits>(readProgressionEdits)
+  const [progressionPlaying,setProgressionPlaying]=useState(false)
+  const [playing,setPlaying]=useState<Note[]>([])
+  const [audio]=useState(()=>new GuitarAudio((notes,state,marker)=>{
+    setPlaying(notes)
+    if(state==='stopped'){
+      setProgressionPlaying(false);savedPlaybackId.current=undefined;setSavedPlayback(undefined)
+    }
+    if(marker!==undefined){
+      const id=savedPlaybackId.current
+      if(id)setSavedPlayback({id,bar:marker})
+      else{setBar(marker);setProgressionPlaying(true)}
+    }
+  }))
   useEffect(()=>()=>audio.stop(),[audio])
   useEffect(()=>{
-    try { localStorage.setItem('fretlab-phrase',JSON.stringify(phrase)) } catch { /* Recording still works in memory. */ }
-  },[phrase])
-  const tuning = tunings[tuningName]
-  const tonic = rootPitch(root)
-  const scale = scales[scaleIndex]
-  const scalePitches = useMemo(()=>tones(tonic,scale),[tonic,scale])
-  const scaleNames = spelled(root,scale)
-  const degreeMap = new Map(scalePitches.map((n,i)=>[n,scale.degrees[i]]))
-  const names = new Map(scalePitches.map((n,i)=>[n,scaleNames[i]]))
-  const name = (n:number) => names.get(pc(n)) ?? pitchName(n,root.includes('♭'))
-  const allPositions = useMemo(()=>scaleIndex<2?pentatonicPositions(tuning,frets,tonic,scaleIndex===0):[],[tuning,frets,tonic,scaleIndex])
-  const neck = useMemo(()=>fretboard(tuning,frets),[tuning,frets])
-  const activePositions = useMemo(()=>position ? allPositions.filter(p=>p.number===position) : allPositions,[allPositions,position])
-  const neighbors = position && scaleIndex<2 ? allPositions.filter(p=>p.number===position%5+1 || p.number===(position+3)%5+1) : []
-  const scaleNotes = useMemo(()=>neck.filter(n=>scalePitches.includes(pc(n.midi)) && (!position ||
-    (scaleIndex<2 ? activePositions.some(p=>p.rows[n.string].notes.some(note=>note.fret===n.fret)) : n.fret>=position && n.fret<position+5))),[neck,scalePitches,position,scaleIndex,activePositions])
-  const currentLayers = {...layers,names:layers.names&&mode==='Full',degrees:layers.degrees&&mode!=='Practice',square:layers.square&&scaleIndex<2,rectangle:layers.rectangle&&scaleIndex<2}
-  const activeRegions = useMemo(()=>positionRegions(activePositions,frets),[activePositions,frets])
-  const allRegions = useMemo(()=>positionRegions(allPositions,frets),[allPositions,frets])
-  const phraseRegions = position ? activeRegions : allRegions
-  const phraseRegion = phraseRegions.find(region=>region.label===phraseTarget)
-  const bestRegion = useMemo(()=>position && !phraseRegion && phrase.length ? bestPhraseRegion(phrase,activeRegions,transpose,phraseMode) : undefined,[position,phraseRegion,phrase,activeRegions,transpose,phraseMode])
-  const mappedPhrase = useMemo(()=>bestRegion?.notes ?? placePhrase(phrase,phraseRegion?.notes ?? scaleNotes,transpose,phraseMode),[bestRegion,phrase,phraseRegion,scaleNotes,transpose,phraseMode])
-  const phraseMissing = mappedPhrase.filter(note=>!note).length
-  const chordRoot = chord ? rootPitch(chord.root) : -1
-  const selectedChordName = chord?.root ?? root
-  const chordPitches = useMemo(()=>chord ? tones(chordRoot,chord.type).filter(n=>!chord.missing.includes(n)) : [],[chord,chordRoot])
-  const variants = useMemo(()=>chord ? voicings(tuning,frets,chordRoot,chord.type,chordPitches) : [],[tuning,frets,chord,chordRoot,chordPitches])
-  const voicing = variants[voice] ?? []
-  const shapeChord = chord ?? {root,type:chords[scale.semitones.includes(3)?1:0],missing:[]}
-  const shapeRoot = rootPitch(shapeChord.root)
-  const shapePitches = tones(shapeRoot,shapeChord.type).filter(n=>!shapeChord.missing.includes(n))
-  const shapeRegions = scaleIndex<2 ? activeRegions : [{label:'Current range',notes:scaleNotes}]
-  const shapes = useMemo(()=>workspace==='Chord shapes' ? positionChordShapes(shapeRegions,shapePitches,shapeRoot) : [],[workspace,shapeRegions,shapePitches,shapeRoot])
-  const shapeInversion=(notes:Note[])=>shapePitches.indexOf(pc(Math.min(...notes.map(n=>n.midi))))
-  const filteredShapes = shapeFilter==='' ? shapes : shapes.filter(notes=>shapeInversion(notes)===Number(shapeFilter))
-  const activeShape = filteredShapes[shapeIndex] ?? filteredShapes[0] ?? []
-  const detected = detect(chosen.map(n=>n.midi),manualRoot?rootPitch(manualRoot):undefined)
-  const within = useMemo(()=>chordsInScale(scalePitches),[scalePitches])
-  const containing = useMemo(()=>chordPitches.length ? containingScales(chordPitches) : [],[chordPitches])
-  const keys = (notes:Note[]) => new Set(notes.map(noteKey))
-  const changeRoot = (value:string) => {
-    audio.stop();setRoot(value);setScaleStart('')
-    if (chord?.root===root && !chord.missing.length) setChord({...chord,root:value})
-    setVoice(0)
-  }
-  const changeScale = (index:number) => {
-    audio.stop();setScale(index);setScaleStart('')
-    if ((index<2)!==(scaleIndex<2)) setPosition(0)
-  }
-  const chooseChord = (value:ChordChoice|undefined) => {
-    audio.stop();setChord(value);setVoice(0);setShapeIndex(0);setShapeFilter('');setLayers(previous=>({...previous,chord:true}))
-  }
-  const toggleLayer = (key:keyof Layers) => setLayers(previous=>({...previous,[key]:!previous[key]}))
-  const selectedKeys = keys(chosen)
-  const handleNote = (note:Note) => {
-    void audio.preview(note.midi)
-    if (recordStart!==undefined) {
-      const now=performance.now()
-      setPhrase(previous=>{
-        if(previous.length>=64)return previous
-        const at=previous.length?Math.max(previous.at(-1)!.at+.04,(now-recordStart)/1000):0
-        return [...previous,{note,at}]
-      })
-      if(!phrase.length)setRecordStart(now)
-      return
-    }
-    setChosen(previous=>previous.some(n=>noteKey(n)===noteKey(note)) ? previous.filter(n=>noteKey(n)!==noteKey(note)) : [...previous,note])
-    if (scalePitches.includes(pc(note.midi))) setScaleStart(noteKey(note))
-    if(workspace==='Explore')setTab('Selection')
-  }
-  const restrictFrets = (count:number) => {
-    audio.stop();setFrets(count);setChosen(previous=>previous.filter(note=>note.fret<=count));setVoice(0)
-    if (scaleIndex>=2 && position>count-4) setPosition(count-4)
-    if (Number(scaleStart.split(':')[1])>count) setScaleStart('')
-  }
-  const changeTuning = (value:keyof typeof tunings) => {
-    audio.stop();setTuning(value);setVoice(0);setScaleStart('')
-    setChosen(previous=>previous.map(note=>noteAt(tunings[value],note.string,note.fret)))
-  }
-  const selectPosition = (value:number) => {audio.stop();setPosition(value);setScaleStart('');setPhraseTarget('');setShapeIndex(0)}
-  const scalePlayback = ():Note[] => {
-    const byPitch = new Map<number,Note>()
-    const tapped = neck.find(n=>noteKey(n)===scaleStart && scalePitches.includes(pc(n.midi)))
-    const candidates = tapped && !scaleNotes.includes(tapped) ? neck.filter(n=>scalePitches.includes(pc(n.midi))) : scaleNotes
-    const anchor = tapped?.fret ?? 5
-    for (const note of candidates) {
-      const previous = byPitch.get(note.midi)
-      if (!previous || note===tapped || Math.abs(note.fret-anchor)<Math.abs(previous.fret-anchor)) byPitch.set(note.midi,note)
-    }
-    const ordered = [...byPitch.values()].sort((a,b)=>a.midi-b.midi)
-    const descending = direction==='Descending'
-    const start = tapped ?? (descending ? [...ordered].reverse() : ordered).find(n=>pc(n.midi)===tonic)
-    if (!start) return descending ? ordered.reverse() : ordered
-    const oriented = descending ? ordered.reverse() : ordered
-    const phrase = oriented.filter(n=>descending?n.midi<=start.midi:n.midi>=start.midi).filter(n=>Math.abs(n.midi-start.midi)<=12)
-    return direction==='Up and down' ? [...phrase,...phrase.slice(0,-1).reverse()] : phrase
-  }
-  const switchWorkspace = (value:typeof workspaces[number]) => {
-    audio.stop()
-    setRecordStart(undefined)
-    setWorkspace(value)
-  }
-  const recording=recordStart!==undefined && phrase.length<64
-  const play = (next:Action) => {
-    setAction(next)
-    const chordNotes = next==='Notes' ? chosen : next==='Chord' ? (voicing.length?voicing:chosen) : (chosen.length?chosen:voicing)
-    const beat = 60/Math.min(300,Math.max(30,bpm || 96))
-    const length = duration/1000
-    if(next==='Phrase'){
-      const notes=useMapped?mappedPhrase:phrase.map(step=>step.note)
-      if(!notes.length || notes.some(note=>!note))return
-      const steps=notes.map((note,i)=>({notes:[note!],at:recordedTiming?phrase[i].at:i*beat,duration:length}))
-      void audio.play(steps,steps.at(-1)!.at+Math.max(beat,length)+.035,loop)
-      return
-    }
-    if(next==='Shape'){
-      if(activeShape.length)void audio.play([{notes:activeShape,at:0,duration:length}],Math.max(beat,length)+.035,loop)
-      return
-    }
-    let notes = next==='Scale' ? scalePlayback() : [...chordNotes]
-    if (!notes.length) return
-    let steps:Step[]
-    if (next==='Chord' || next==='Notes') {
-      if (strum==='Together') steps = [{notes,at:0,duration:length}]
-      else {
-        notes.sort((a,b)=>(a.string-b.string || a.fret-b.fret)*(strum==='Downstroke'?1:-1))
-        steps=notes.map((note,i)=>({notes:[note],at:i*strumMs/1000,duration:length}))
-      }
-    } else {
-      if (next==='Arpeggio') {
-        notes.sort((a,b)=>a.midi-b.midi)
-        if (direction==='Descending') notes.reverse()
-        if (direction==='Up and down') notes=[...notes,...notes.slice(0,-1).reverse()]
-      }
-      steps=notes.map((note,i)=>({notes:[note],at:i*beat,duration:length}))
-    }
-    void audio.play(steps,steps.at(-1)!.at+Math.max(beat,length)+.035,loop)
-  }
-  const chordName = (value:ChordChoice) => value.root+value.type.suffix
-  const currentChordNames = chord ? spelled(chord.root,chord.type) : []
-  const containmentCount = chordPitches.filter(p=>scalePitches.includes(p)).length
+    try{localStorage.setItem(savedProgressionStorage,JSON.stringify(savedProgressions))}catch{/* Keep saved cards in memory if storage is unavailable. */}
+  },[savedProgressions])
+  useEffect(()=>{
+    try{localStorage.setItem(progressionStorage,JSON.stringify(progressionEdits))}catch{/* Keep edits in memory if storage is unavailable. */}
+  },[progressionEdits])
 
-  const degreeCards = (noteNames:string[],formula:Formula) => <div className="degree-cards">{noteNames.map((n,i)=><div className={i===0?'degree-card root-card':'degree-card'} key={i}><strong>{n}</strong><span>{formula.degrees[i]}</span></div>)}</div>
+  const tonic=rootPitch(root || 'A')
+  const scale=scales[scaleIndex]
+  const pitches=useMemo(()=>tones(tonic,scale),[tonic,scale])
+  const scaleNames=spelled(root||'A',scale)
+  const name=(pitch:number)=>pitchName(pitch,root.includes('♭'))
+  const minor=usesMinorCore(scale)
+  const core=useMemo(()=>tones(tonic,scales[minor?0:1]),[tonic,minor])
+  const positions=useMemo(()=>pentatonicPositions(tuning,frets,tonic,minor),[tonic,minor])
+  const firstPosition=positions.find(p=>p.number===1&&p.rows.every(row=>row.notes.every(n=>n.fret>=0&&n.fret<=frets)))??positions[0]
+  const currentPosition=positions.find(p=>positionKey(p)===position)??firstPosition
+  const activePositions=useMemo(()=>position==='all'?positions:[currentPosition],[position,positions,currentPosition])
+  const visibleNotes=position==='all'?neck.filter(n=>pitches.includes(pc(n.midi))):scalePositionNotes(currentPosition,neck,pitches,core)
 
-  const runLesson=()=>{
-    audio.stop();setRoot('A');setScale(0);selectPosition(lessons[lesson].position)
-    setMode('Full');setLayers({...initialLayers,bounds:true})
-    setChosen([]);setManualRoot('')
-    chooseChord(lessons[lesson].triad ? {root:'A',type:chords[1],missing:[]} : undefined)
-    if(lesson===1)switchWorkspace('Chord shapes')
-    if(lesson===2)switchWorkspace('Phrase')
-  }
-  const phraseMarks = new Map<string,number[]>()
-  if(workspace==='Phrase'){
-    const positions=recording||!useMapped ? phrase.map(p=>p.note) : mappedPhrase
-    positions.forEach((note,index)=>{
-      if(!note)return
-      const key=noteKey(note)
-      phraseMarks.set(key,[...phraseMarks.get(key)??[],index+1])
+  const selectedPitches=[...new Set(selected.map(n=>pc(n.midi)))]
+  const detected=detect(selected.map(n=>n.midi))
+  const complete=detected.filter(result=>!result.missing.length)
+  const chordMatches=complete.length?complete:detected
+  const scaleMatches=selectedPitches.length<2?[]:containingScales(selectedPitches).sort((a,b)=>a.type.degrees.length-b.type.degrees.length)
+  const within=useMemo(()=>chordsInScale(pitches),[pitches])
+  const degrees=pitches.map((pitch,index)=>{
+    const stacked=[pitch,pitches[(index+2)%pitches.length],pitches[(index+4)%pitches.length]]
+    const inScale=within.filter(item=>item.root===pitch&&!item.missing.length).sort((a,b)=>{
+      const rank=(item:typeof a)=>pitches.length===7&&item.present.length===3&&stacked.every(n=>item.present.includes(n))?0
+        :item.present.length===3?1:item.present.length>3?2:3
+      return rank(a)-rank(b)
     })
+    const otherTypes=chords.filter(type=>!inScale.some(item=>item.type===type))
+    return [...inScale.map(item=>({...item,inScale:true})),...otherTypes.map(type=>({root:pitch,type,inScale:false}))]
+  })
+  const progressionKey=(index:number)=>root+':'+preset+':'+index
+  const {spread:progressionSpread,...baseFilter}=voicingFilter
+  const bars=useMemo(()=>{
+    if(!progressionOn||!root)return []
+    const cached=new Map<string,Note[][]>()
+    return progressionChords(root,preset).map(item=>{
+      const key=item.pitch+':'+item.type.label
+      if(!cached.has(key))cached.set(key,progressionVoicings(tuning,frets,item.pitch,item.type,{...baseFilter,spread:'any'}))
+      return {...item,choices:cached.get(key)!}
+    })
+  },[root,preset,progressionOn,baseFilter.fingering,baseFilter.neck,baseFilter.strings,baseFilter.threeNotes])
+  const plannedBars=bars.map((item,index)=>{
+    const edit=progressionEdits[progressionKey(index)]
+    const region=positions.find(p=>positionKey(p)===edit?.position)
+    const allowed=region?keys(inPosition(region)):undefined
+    const scoped=allowed?item.choices.filter(notes=>notes.every(n=>allowed.has(noteKey(n)))):item.choices
+    const {choices,spreadFallback}=chooseVoicingSpread(scoped,progressionSpread)
+    const notes=choices.find(notes=>voicingKey(notes)===edit?.voicing)??choices[0]??[]
+    return {...item,choices,notes,spreadFallback,position:region?positionKey(region):'all',allowed,region}
+  })
+  const saveBar=(index:number,position:string,notes:Note[])=>{
+    setProgressionEdits(previous=>({...previous,[progressionKey(index)]:{position,voicing:voicingKey(notes)}}))
   }
-  const shapeWorkspace=workspace==='Chord shapes'
-  return <div className="app">
-    <header className="masthead">
-      <div className="brand"><span className="brandmark" aria-hidden="true"><svg viewBox="0 0 28 28"><path d="M6 7h16M6 14h16M6 21h16M10 5v18M18 5v18"/><circle cx="10" cy="14" r="2.5"/><circle cx="18" cy="7" r="2.5"/></svg></span><span>Fretlab<small>GUITAR THEORY WORKBENCH</small></span></div>
-      <div className="header-actions">
-        <button className="subtle" disabled={mode!=='Full'} aria-pressed={currentLayers.names} onClick={()=>toggleLayer('names')}>Names</button>
-        <button className="subtle" disabled={mode==='Practice'} aria-pressed={currentLayers.degrees} onClick={()=>toggleLayer('degrees')}>Degrees</button>
-        <button className="subtle clear" onClick={()=>{audio.stop();setChosen([]);setManualRoot('')}}>Clear selection</button>
-      </div>
-    </header>
-    <main>
-      <section className="intro"><div><h1>Guitar Theory Lessons</h1><p>Learn a concept, then try it on the fretboard.</p></div><div className="key-display"><strong>{root}</strong><span>{scale.label}</span></div></section>
-      <div className="toolbar surface">
-        <Select label="Root" value={root} onChange={changeRoot}>{roots.map(n=><option key={n}>{n}</option>)}</Select>
-        <Select label="Scale" value={scaleIndex} onChange={v=>changeScale(Number(v))}>{scales.map((s,i)=><option key={s.label} value={i}>{s.label}</option>)}</Select>
-        <Select label="Chord" value={chord ? chords.indexOf(chord.type) : ''} onChange={v=>{chooseChord(v===''?undefined:{root:selectedChordName,type:chords[Number(v)],missing:[]});if(v!=='' && workspace==='Explore')setTab('Chords')}}><option value="">Choose a chord</option>{chords.map((c,i)=><option key={c.label} value={i}>{selectedChordName} {c.label.toLowerCase()}</option>)}</Select>
-        <Select label="Tuning" value={tuningName} onChange={v=>changeTuning(v as keyof typeof tunings)}>{Object.keys(tunings).map(n=><option key={n}>{n}</option>)}</Select>
-        <Select label="Frets" value={frets} onChange={v=>restrictFrets(Number(v))}>{[12,15,22,24].map(v=><option key={v}>{v}</option>)}</Select>
-      </div>
+  const chooseProgressionPosition=(value:string)=>{
+    audio.stop()
+    saveBar(bar,value,activeBar.notes)
+  }
+  const randomizeChord=()=>{
+    const previous=plannedBars[bar-1]??(progressionLoop?plannedBars.at(-1):undefined)
+    const next=plannedBars[bar+1]??(progressionLoop?plannedBars[0]:undefined)
+    const alternatives=activeBar.choices.filter(notes=>notes!==activeBar.notes&&isPlayableVoicing(notes))
+    if(!alternatives.length)return
+    const before=previous?[{notes:previous.notes,choices:[previous.notes]}]:[]
+    const after=next?[{notes:next.notes,choices:[next.notes]}]:[]
+    const choices=nearbyProgressionVoicings([...before,{notes:activeBar.notes,choices:alternatives},...after])
+    audio.stop()
+    saveBar(bar,activeBar.position,choices[before.length])
+  }
+  const randomizeProgression=()=>{
+    audio.stop()
+    const changes:ProgressionEdits={}
+    nearbyProgressionVoicings(plannedBars,progressionLoop).forEach((notes,index)=>{
+      if(voicingKey(notes)!==voicingKey(plannedBars[index].notes))
+        changes[progressionKey(index)]={position:plannedBars[index].position,voicing:voicingKey(notes)}
+    })
+    setProgressionEdits(previous=>({...previous,...changes}))
+  }
+  const activeBar=plannedBars[bar]
+  const playingSnapshot=savedProgressions.find(item=>item.id===savedPlayback?.id)
+  const savedBar=savedPlayback?playingSnapshot?.bars[savedPlayback.bar]:undefined
+  const shownBars=playingSnapshot
+    ?playingSnapshot.bars.map((item,index)=>({...item,numeral:plannedBars[index]?.numeral??''}))
+    :plannedBars
+  const shownBar=savedPlayback?.bar??bar
+  const playingProgression=progressionPlaying||!!savedPlayback
+  const editingProgression=!!activeBar&&editingBar===bar&&!progressionPlaying&&!savedPlayback
+  const editableChord:Chord|undefined=editingProgression?{...activeBar,label:activeBar.root,missing:[]}:chord
+  const chordFitsScale=!chord||tones(chord.pitch,chord.type).filter(p=>!chord.missing.includes(p)).every(p=>pitches.includes(p))
+  const chordVoicings=useMemo(()=>{
+    if(!chord)return []
+    const wanted=tones(chord.pitch,chord.type).filter(p=>!chord.missing.includes(p))
+    const regions=activePositions.map(p=>({label:positionKey(p),notes:chordFitsScale?scalePositionNotes(p,neck,pitches,core):inPosition(p)}))
+    const find=(notes:number[])=>wholeChord?voicings(tuning,frets,chord.pitch,chord.type,notes,true)
+      :positionChordShapes(regions,notes,chord.pitch,true)
+    const full=find(wanted)
+    if(full.length||wanted.length<5)return full
+    const fifth=chord.type.degrees.indexOf('5')
+    return fifth<0?[]:find(wanted.filter(p=>p!==pc(chord.pitch+chord.type.semitones[fifth])))
+  },[chord,chordFitsScale,wholeChord,activePositions,pitches,core])
+  const availableVoicings=editingProgression?activeBar.choices:chordVoicings
+  const inversionChoices=editableChord?tones(editableChord.pitch,editableChord.type).map((pitch,index)=>({
+    pitch, label:inversion(index), bass:spelled(editableChord.label,editableChord.type)[index]+' bass',
+    voices:availableVoicings.filter(notes=>pc(Math.min(...notes.map(note=>note.midi)))===pitch)
+  })):[]
+  const activeInversion=inversionChoices.find(item=>editingProgression
+    ?item.voices.includes(activeBar.notes)
+    :item.pitch===bassChoice&&item.voices.length)
+    ??inversionChoices.find(item=>item.voices.length)
+  const chordVoicing=editingProgression?activeBar.notes:activeInversion?.voices[voiceIndex]??activeInversion?.voices[0]??[]
+  const resetVoicing=()=>{setBassChoice(undefined);setVoiceIndex(0)}
 
-      <div className="workspace">
-        <section className="surface board-panel">
-          <div className="panel-head"><div><h2>Fretboard</h2><span className="muted">Click any fret to play and select a note</span></div>
-            <div className="segments" aria-label="Display mode">{modes.map(m=><button key={m} aria-pressed={m===mode} onClick={()=>{setMode(m);setLayers(previous=>({...previous,names:m==='Full',degrees:m!=='Practice',roots:true}))}}>{m}</button>)}</div>
-          </div>
-          <div className="position-bar"><span className="caption">{scaleIndex<2?'PENTATONIC POSITION':'FRET POSITION'}</span>
-            {scaleIndex<2 ? <div className="segments positions">
-              <button aria-pressed={!position} onClick={()=>selectPosition(0)}>All</button>
-              {[1,2,3,4,5].map(p=><button key={p} aria-pressed={p===position} onClick={()=>selectPosition(p)}>{p}</button>)}
-              <button aria-label="Previous position" title="Previous position" onClick={()=>selectPosition(position<=1?5:position-1)}>‹</button><button aria-label="Next position" title="Next position" onClick={()=>selectPosition(position%5+1)}>›</button>
-            </div> : <Select label="Fret range" value={position} onChange={v=>selectPosition(Number(v))}><option value={0}>Whole neck</option>{Array.from({length:frets-4},(_,i)=><option key={i} value={i+1}>{i+1}–{i+5}</option>)}</Select>}
-          </div>
-          <Board tuning={tuning} frets={frets} root={tonic} chordRoot={shapeWorkspace?shapeRoot:chordRoot} positions={activePositions} neighbors={neighbors}
-            degreeMap={degreeMap} detectionRoot={detected[0]?.root ?? -1} names={names} layers={currentLayers} selected={selectedKeys} playing={keys(playing)} chordTones={shapeWorkspace?shapePitches:chordPitches} voiced={keys(shapeWorkspace?activeShape:voicing)} phraseMarks={phraseMarks} scopeChord={shapeWorkspace} onNote={handleNote} allowedScale={keys(scaleNotes)} range={scaleIndex>=2 && position?[position,position+4]:undefined}/>
-          <div className="layer-bar">
-            {(Object.keys(labels) as Array<keyof Layers>).map(key=><button className={'layer layer-'+key} key={key} aria-pressed={currentLayers[key]}
-              disabled={((key==='square'||key==='rectangle')&&scaleIndex>=2) || (key==='names'&&mode!=='Full') || (key==='degrees'&&mode==='Practice')}
-              onClick={()=>toggleLayer(key)}><i/>{labels[key]}</button>)}
-          </div>
-          {position>0 && scaleIndex<2 && <div className="board-foot">Position {position} shares its edge notes with positions {(position+3)%5+1} and {position%5+1}. Enable position boundaries to trace their overlap.</div>}
-        </section>
+  const showScale=scaleOn&&!savedBar
+  const showChord=chordOn&&!progressionOn
+  const progressionScope=savedBar?keys(savedBar.notes):activeBar?.allowed
+  const displayedPositions=activeBar?.region?[activeBar.region]:activePositions
+  const displayedScaleNotes=activeBar?.region?scalePositionNotes(activeBar.region,neck,pitches,core):visibleNotes
+  const overlayChord=savedBar??activeBar??(showChord?chord:undefined)
+  const chordDegrees=new Map<number,string>()
+  if(overlayChord)tones(overlayChord.pitch,overlayChord.type).forEach((pitch,i)=>{
+    if(savedBar||activeBar||!chord?.missing.includes(pitch))
+      chordDegrees.set(pitch,overlayChord.type.degrees[i])
+  })
+  const clearChord=()=>{setChord(undefined);setChordDegree(undefined);resetVoicing()}
+  const pickRoot=(value:string)=>{
+    audio.stop();setRoot(value);setPosition('');clearChord();setBar(0);setEditingBar(undefined)
+  }
+  const pickScale=(index:number)=>{
+    audio.stop();setScaleIndex(index);setPosition('');clearChord()
+  }
+  const pickScaleMatch=(index:number)=>{
+    const item=scaleMatches[index]
+    const minor=usesMinorCore(item.type)
+    const candidates=pentatonicPositions(tuning,frets,item.root,minor)
+    const nearest=closestScalePosition(candidates,neck,tones(item.root,item.type),tones(item.root,scales[minor?0:1]),selected)
+    audio.stop()
+    setRoot(name(item.root));setScaleIndex(item.index);setPosition(nearest?positionKey(nearest):'')
+    clearChord();setProgressionOn(false);setScaleOn(true)
+  }
+  const pickChordMatch=(index:number)=>{
+    const match=chordMatches[index]
+    audio.stop()
+    if(!root)setRoot(name(match.root))
+    resetVoicing()
+    setChord({pitch:match.root,label:name(match.root),type:match.type,missing:match.missing})
+    setChordDegree(undefined);setProgressionOn(false);setChordOn(true)
+  }
+  const pickDegree=(index:number,variant=0)=>{
+    const item=degrees[index]?.[variant]
+    if(!item)return
+    audio.stop()
+    const label=scaleNames[index]
+    resetVoicing()
+    setChord({pitch:item.root,label,type:item.type,missing:[]})
+    setChordDegree(index)
+  }
+  const playScale=()=>{
+    const ordered=[...visibleNotes].sort((a,b)=>a.midi-b.midi)
+    const start=ordered.find(n=>pc(n.midi)===tonic)?.midi??ordered[0]?.midi
+    const notes=ordered.filter((n,i)=>n.midi>=start&&n.midi<=start+12&&n.midi!==ordered[i-1]?.midi)
+    if(notes.length)void audio.play(notes.map((n,i)=>({notes:[n],at:i*.38,duration:.35})),notes.length*.38,false)
+  }
+  const saveProgression=()=>{
+    const snapshot:SavedProgression={
+      id:crypto.randomUUID(),name:progressions[preset].name,summary:progressions[preset].summary,root,tempo:progressionTempo,mode:progressionMode,
+      bars:shownBars.map(item=>({root:item.root,pitch:item.pitch,type:item.type,notes:item.notes})),
+    }
+    setSavedProgressions(previous=>[snapshot,...previous]);setNewlySaved(snapshot.id)
+  }
+  const playSaved=(id:string)=>{
+    if(savedPlaybackId.current===id){audio.stop();return}
+    const saved=savedProgressions.find(item=>item.id===id)
+    if(!saved)return
+    if(root!==saved.root)pickRoot(saved.root)
+    const savedPreset=progressions.findIndex(item=>item.name===saved.name)
+    if(savedPreset>=0)setPreset(savedPreset)
+    setProgressionOn(true)
+    setBar(0);setEditingBar(undefined)
+    setProgressionTempo(saved.tempo);setProgressionMode(saved.mode)
+    const {steps,duration}=progressionPlayback(saved.bars,saved.tempo,saved.mode)
+    void audio.play(steps,duration,progressionLoop)
+    savedPlaybackId.current=id
+    setSavedPlayback({id,bar:0})
+  }
+  const playProgression=()=>{
+    if(playingProgression){audio.stop();return}
+    const {steps,duration}=progressionPlayback(plannedBars,progressionTempo,progressionMode)
+    setBar(0)
+    void audio.play(steps,duration,progressionLoop)
+  }
 
-        <aside className="surface inspector">
-          <nav className="tabs" aria-label="Workspace">{workspaces.map(item=><button key={item} aria-current={workspace===item?'page':undefined} onClick={()=>switchWorkspace(item)}>{item}</button>)}</nav>
-          <div className="inspector-content" aria-label={workspace}>
-            {workspace==='Lessons' && <>
-              <div className="lesson-progress"><span className="caption">LESSON {lesson+1} OF {lessons.length}</span><div className="segments">{lessons.map((item,i)=><button key={item.title} aria-label={item.title} aria-pressed={i===lesson} onClick={()=>setLesson(i)}>{i+1}</button>)}</div></div>
-              <h2>{lessons[lesson].title}</h2><p className="explain">{lessons[lesson].concept}</p>
-              <div className="lesson-prompt"><strong>Try it</strong><p>{lessons[lesson].prompt}</p></div>
-              <div className="lesson-progress lesson-actions"><button className="accent" onClick={runLesson}>{lessons[lesson].action}</button>{lesson<lessons.length-1&&<button onClick={()=>setLesson(lesson+1)}>Next lesson</button>}</div>
-            </>}
-            {workspace==='Phrase' && <>
-              <h2>Phrase recorder</h2><p className="explain">Tap frets in order. Repeated notes are recorded as separate steps.</p>
-              <div className="tool-actions"><button className={recording?'recording':'accent'} onClick={()=>{
-                audio.stop()
-                if(recording){setRecordStart(undefined);return}
-                setPhrase([]);setRecordStart(performance.now())
-              }}>{recording?'Stop recording':phrase.length?'Record new':'Record phrase'}</button>
-              <button disabled={!phrase.length||recording} onClick={()=>setPhrase(phrase.slice(0,-1))}>Undo note</button></div>
-              <div className="formula"><span>{recording?'Recording':'Recorded phrase'}</span><strong>{phrase.length} / 64 notes</strong></div>
-              {!recording && phrase.length>0 && <>
-                <div className="tool-fields">
-                  <Select label="Destination" value={phraseRegion?.label??''} onChange={v=>{audio.stop();setPhraseTarget(v);setUseMapped(true)}}>
-                    <option value="">{position?'Best fit in active position':'Visible scale notes'}</option>
-                    {phraseRegions.map(region=><option key={region.label}>{region.label}</option>)}
-                  </Select>
-                  <Select label="Fingering" value={phraseMode} onChange={v=>{audio.stop();setPhraseMode(v as PhraseMode);setUseMapped(true)}}><option value="exact">Keep exact pitches</option><option value="octave">Allow octave shifts</option></Select>
-                  <Select label="Transpose" value={transpose} onChange={v=>{audio.stop();setTranspose(Number(v));setUseMapped(true)}}>{Array.from({length:25},(_,i)=>i-12).map(n=><option key={n} value={n}>{n===0?'Original key':(n>0?'+':'')+n+' semitones'}</option>)}</Select>
-                  <Select label="Timing" value={recordedTiming?'recorded':'even'} onChange={v=>setRecordedTiming(v==='recorded')}><option value="even">Even steps at BPM</option><option value="recorded">As recorded</option></Select>
-                </div>
-                <div className="tool-actions"><button aria-pressed={!useMapped} onClick={()=>{audio.stop();setUseMapped(false)}}>Show recorded</button><button aria-pressed={useMapped} onClick={()=>{audio.stop();setUseMapped(true)}}>Show mapped</button></div>
-                {useMapped&&bestRegion&&<p className="explain">Mapped to {bestRegion.region.label.toLowerCase()}.</p>}
-                {useMapped&&transpose!==0&&<p className="explain">The root selector sets the destination scale.</p>}
-                {useMapped&&phraseMissing>0&&<p className="explain match-message">{phraseMissing} of {phrase.length} steps have no matching fret here. Try another position, key, or octave shifts.</p>}
-                <ol className="phrase-list">{phrase.map((step,i)=>{
-                  const target=useMapped?mappedPhrase[i]:step.note
-                  return <li key={i}><span>{i+1}</span><strong>{pitchName(step.note.midi)}{octave(step.note.midi)}</strong><span>{target?pitchName(target.midi)+octave(target.midi)+' · string '+(6-target.string)+', fret '+target.fret:'No match'}</span></li>
-                })}</ol>
-                <button className="accent" disabled={useMapped&&phraseMissing>0} onClick={()=>play('Phrase')}>Play {useMapped?'mapped':'recorded'} phrase</button>
-              </>}
-            </>}
-            {shapeWorkspace && <>
-              <h2>{chordName(shapeChord)} chord shapes</h2><p className="explain">Each shape uses one note per chord tone on different strings. Compare which note is lowest.</p>
-              <div className="tool-fields">
-                <Select label="Chord in this scale" value={shapeChord.root+':'+shapeChord.type.suffix} onChange={v=>{
-                  const match=within.find(item=>!item.missing.length && name(item.root)+':'+item.type.suffix===v)
-                  if(match)chooseChord({root:name(match.root),type:match.type,missing:[]})
-                }}>
-                  {!within.some(item=>!item.missing.length&&name(item.root)===shapeChord.root&&item.type===shapeChord.type)&&<option value={shapeChord.root+':'+shapeChord.type.suffix}>{chordName(shapeChord)}</option>}
-                  {within.filter(item=>!item.missing.length).map(item=><option value={name(item.root)+':'+item.type.suffix} key={item.root+':'+item.type.label}>{name(item.root)+item.type.suffix}</option>)}
-                </Select>
-                <Select label="Inversion" value={shapeFilter} onChange={v=>{audio.stop();setShapeFilter(v);setShapeIndex(0)}}><option value="">All inversions</option>{shapePitches.map((pitch,i)=><option key={pitch} value={i}>{inversion(i)} · {name(pitch)} bass</option>)}</Select>
-              </div>
-              <div className="formula"><span>{position?'Active position '+position:'All positions'}</span><strong>{filteredShapes.length} shapes</strong></div>
-              {filteredShapes.length ? <>
-                <Select label="Configuration · low to high strings" value={filteredShapes.indexOf(activeShape)} onChange={v=>{audio.stop();setShapeIndex(Number(v))}}>
-                  {filteredShapes.map((notes,i)=><option value={i} key={notes.map(noteKey).join(',')}>{i+1} · {inversion(shapeInversion(notes))} · {tuning.map((_,s)=>notes.find(n=>n.string===s)?.fret??'×').join(' ')}</option>)}
-                </Select>
-                <div className="shape-notes">{activeShape.map(n=><span key={noteKey(n)}>{name(n.midi)}{octave(n.midi)}<small>String {6-n.string} · fret {n.fret}</small></span>)}</div>
-                <div className="tool-actions"><button disabled={filteredShapes.indexOf(activeShape)<=0} onClick={()=>{audio.stop();setShapeIndex(filteredShapes.indexOf(activeShape)-1)}}>Previous</button>
-                  <button disabled={filteredShapes.indexOf(activeShape)>=filteredShapes.length-1} onClick={()=>{audio.stop();setShapeIndex(filteredShapes.indexOf(activeShape)+1)}}>Next</button>
-                  <button className="accent" onClick={()=>play('Shape')}>Play shape</button></div>
-              </> : <p className="explain">No matching shape here. Try a different chord, inversion, or position.</p>}
-            </>}
-            {workspace==='Explore' && <>
-              <div className="segments explore-tabs" role="tablist" aria-label="Reference tools">{tabs.map(t=><button role="tab" aria-selected={t===tab} key={t} onClick={()=>setTab(t)}>{t}</button>)}</div>
-            {tab==='Scale' && <><span className="caption">CURRENT SCALE</span><h2>{root} {scale.label.toLowerCase()}</h2>{degreeCards(scaleNames,scale)}
-              <div className="formula"><span>Formula</span><strong>{scale.degrees.join(' · ')}</strong></div>
-              <div className="formula"><span>Semitones</span><strong>{scale.semitones.join(' · ')}</strong></div>
-              <p className="explain">{scaleIndex<2?'The square spans two frets per string, and the rectangle spans three. The root markers show the tonal center.':'The highlighted notes show the scale across the neck. Choose a fret range to practice a smaller pattern.'}</p>
-              <button className="inline" onClick={()=>{setChordView('within');setTab('Chords')}}>Explore chords in this scale</button></>}
-            {tab==='Selection' && <><span className="caption">SELECTED NOTES</span><h2>{chosen.length} {chosen.length===1?'note':'notes'} selected</h2>
-              {chosen.length ? <div className="chips">{[...chosen].sort((a,b)=>a.midi-b.midi).map(n=><button key={noteKey(n)} title={'Remove MIDI '+n.midi} onClick={()=>setChosen(chosen.filter(m=>noteKey(m)!==noteKey(n)))}>{name(n.midi)}{octave(n.midi)} ×</button>)}</div> : <p className="explain">Select notes on the fretboard to identify their chord.</p>}
-              {chosen.length>1 && <><Select label="Detection root" value={manualRoot} onChange={setManualRoot}><option value="">Automatic</option>{roots.map(n=><option key={n}>{n}</option>)}</Select>
-              {detected.length ? <div className="list">{detected.map(d=>{
-                const raw = name(d.root)
-                const label = roots.includes(raw) ? raw : pitchName(d.root,root.includes('♭'))
-                return <div className="result" key={d.root+':'+d.type.label}>
-                  <button className="inline" onClick={()=>{chooseChord({root:label,type:d.type,missing:d.missing});setTab('Chords')}}>{label+d.type.suffix}{d.bassIndex>0?'/'+name(d.bass):''}</button>
-                  <span>{d.missing.length?'Partial · missing '+d.missing.map(name).join(', '):inversion(d.bassIndex)}</span>
-                  <small>{d.type.degrees.join(' · ')}<br/>{spelled(roots.includes(label)?label:pitchName(d.root),d.type).filter((_,i)=>!d.missing.includes(tones(d.root,d.type)[i])).join(' · ')}<br/>{d.type.degrees.map(intervalName).join(' · ')}</small>
-                </div>})}</div> : <p className="explain">This selection has no match in the chord library. From the bass: {[...new Set(chosen.map(n=>pc(n.midi-Math.min(...chosen.map(m=>m.midi)))))].sort((a,b)=>a-b).join(', ')} semitones.</p>}</>}
-            </>}
-            {tab==='Chords' && <><div className="segments chord-tabs">
-              <button aria-pressed={chordView==='within'} onClick={()=>setChordView('within')}>Scale to chords</button><button aria-pressed={chordView==='containing'} onClick={()=>setChordView('containing')}>Chord to scales</button>
-            </div>
-              {chord && <div className="chord-detail"><h2>{chordName(chord)}</h2><Select label="Chord root" value={chord.root} onChange={v=>chooseChord({root:v,type:chord.type,missing:[]})}>{roots.map(n=><option key={n}>{n}</option>)}</Select>{degreeCards(currentChordNames,chord.type)}
-                <div className="formula"><span>{chord.missing.length?'Partial · missing '+chord.missing.map(name).join(', '):'Complete chord'}</span><strong>{chord.type.degrees.join(' · ')}</strong></div>
-                <p className="explain">{chord.type.degrees.map(intervalName).join(' · ')}</p>
-                {variants.length ? <><Select label="Guitar voicing" value={voice} onChange={v=>{audio.stop();setVoice(Number(v))}}>{variants.map((notes,i)=><option key={i} value={i}>{i+1} · {inversion(tones(chordRoot,chord.type).indexOf(pc(Math.min(...notes.map(n=>n.midi)))))} · {tuning.map((_,s)=>notes.find(n=>n.string===s)?.fret??'×').join(' ')}</option>)}</Select>
-                <button className="inline voice-play" onClick={()=>play('Chord')}>Play voicing</button></> : <p className="explain">No playable voicings in this fret range.</p>}
-              </div>}
-              {chordView==='within' ? <><span className="caption">AVAILABLE IN {root} {scale.label.toUpperCase()}</span><div className="list chord-list">{within.map(item=>{
-                const raw=name(item.root)
-                const itemRoot=roots.includes(raw)?raw:pitchName(item.root,root.includes('♭'))
-                const value={root:itemRoot,type:item.type,missing:item.missing}
-                const presentNames=spelled(itemRoot,item.type).filter((_,i)=>item.present.includes(tones(item.root,item.type)[i]))
-                return <button className="list-button" key={item.root+':'+item.type.label} onClick={()=>chooseChord(value)}><strong>{chordName(value)}</strong><span>{presentNames.join(' · ')}</span><small>{item.missing.length?'Partial':item.present.length===2?'Dyad':'Complete'}</small></button>
-              })}</div></> : <><span className="caption">SCALES THAT CONTAIN THE CHORD TONES</span>{!chord && <p className="explain">Choose a chord to find matching scales.</p>}
-              <div className="list chord-list">{containing.map(item=><button className="list-button" key={item.root+':'+item.index} onClick={()=>{audio.stop();setRoot(roots.includes(name(item.root))?name(item.root):pitchName(item.root));changeScale(item.index)}}><strong>{name(item.root)}</strong><span>{item.type.label}</span></button>)}</div></>}
-            </>}
-            {tab==='Theory' && <><span className="caption">NOTE RELATIONSHIPS</span><h2>{root} {scale.label.toLowerCase()}</h2>
-              <ul className="theory-list">{scaleNames.map((n,i)=><li key={i}><strong>{n}</strong><span>{intervalName(scale.degrees[i])}</span>{chordPitches.includes(scalePitches[i]) && <small>Chord tone</small>}</li>)}</ul>
-              {chord && <><h3>{chordName(chord)} in this scale</h3><p className="explain">{containmentCount} of {chordPitches.length} present chord tones belong to this scale.</p><ul className="theory-list">{chordPitches.map(p=><li key={p}><strong>{currentChordNames[tones(chordRoot,chord.type).indexOf(p)]}</strong><span>{degreeMap.has(p)?'Scale degree '+degreeMap.get(p):'Outside the scale'}</span></li>)}</ul></>}
-            </>}
-            </>}
-          </div>
-        </aside>
-      </div>
-
-      <section className="surface playback" aria-label="Audio playback">
-        <div className="playback-top"><div className="flex items-center gap-3"><span className={'transport-dot '+status}/><h2>Playback</h2></div><span className="caption" aria-live="polite">{status==='playing'?'PLAYING '+action.toUpperCase():status.toUpperCase()}</span></div>
-        <div className="transport">
-          <button className="play" onClick={()=>status==='paused'?void audio.resume():status==='playing'?audio.pause():play(action==='Phrase'&&workspace!=='Phrase'||action==='Shape'&&!shapeWorkspace?'Scale':action)}>{status==='playing'?'Ⅱ Pause':status==='paused'?'▶ Resume':'▶ Play'}</button>
-          <button onClick={()=>audio.stop()} aria-label="Stop playback">■ Stop</button>
-          <button aria-pressed={loop} onClick={()=>{setLoop(!loop);audio.setLoop(!loop)}}>Loop</button>
-          <div className="transport-separator"/>
-          {(['Notes','Chord','Arpeggio','Scale'] as const).map(item=><button key={item} aria-pressed={action===item} disabled={item==='Notes'?!chosen.length:item==='Scale'?false:!chosen.length&&!voicing.length} onClick={()=>play(item)}>Play {item.toLowerCase()}</button>)}
-        </div>
-        <div className="audio-settings">
-          <label className="field tempo"><span>Tempo · BPM</span><input type="number" min="30" max="300" value={bpm} onChange={e=>setBpm(Number(e.target.value))} onBlur={()=>setBpm(Math.min(300,Math.max(30,bpm)))}/></label>
-          <Select label="Direction" value={direction} onChange={setDirection}>{['Ascending','Descending','Up and down'].map(d=><option key={d}>{d}</option>)}</Select>
-          <Select label="Strum" value={strum} onChange={setStrum}>{['Together','Downstroke','Upstroke'].map(d=><option key={d}>{d}</option>)}</Select>
-          {strum!=='Together'&&<label className="field"><span>Strum gap · {strumMs} ms</span><input type="range" min="10" max="150" value={strumMs} onChange={e=>setStrumMs(+e.target.value)}/></label>}
-          <label className="field"><span>Duration · {duration} ms</span><input type="range" min="80" max="1000" step="10" value={duration} onChange={e=>setDuration(+e.target.value)}/></label>
-          <label className="field"><span>Volume · {volume}%</span><input type="range" min="0" max="100" value={volume} onChange={e=>{setVolume(+e.target.value);audio.setVolume(+e.target.value/100)}}/></label>
-          <Select label="Scale start" value={scaleStart} onChange={setScaleStart}><option value="">Automatic</option>{neck.filter(n=>scalePitches.includes(pc(n.midi))).sort((a,b)=>a.midi-b.midi).map(n=><option key={noteKey(n)} value={noteKey(n)}>{name(n.midi)}{octave(n.midi)} · string {6-n.string}, fret {n.fret}</option>)}</Select>
-        </div>
-      </section>
-    </main>
-    <footer><span>Fretlab</span><a href="https://fretscience.com/2022/10/30/the-rectangle-and-the-stack" target="_blank" rel="noreferrer">Pentatonic geometry inspired by Fret Science</a></footer>
-  </div>
+  const hasCards=progressionOn||savedProgressions.length>0
+  return <main className={'simple-app'+(hasCards?' has-progression-cards':'')}>
+    {hasCards&&<aside className="progression-card-stack" aria-label="Progression cards">
+      {progressionOn&&<ProgressionCard name={progressions[preset].name}
+        caption="Current progression" playing={playingProgression} active={shownBar}
+        bars={shownBars.map(item=>({label:item.root+item.type.suffix,notes:item.notes}))}
+        ready={shownBars.some(item=>item.notes.length>0)} onPlay={playProgression} onSave={saveProgression}/>}
+      {savedProgressions.map(item=><ProgressionCard key={item.id} name={item.name}
+        caption="Saved progression" playing={savedPlayback?.id===item.id}
+        active={savedPlayback?.id===item.id?savedPlayback.bar:undefined}
+        bars={item.bars.map(bar=>({label:bar.root+bar.type.suffix,notes:bar.notes}))}
+        ready={item.bars.some(bar=>bar.notes.length>0)} entering={newlySaved===item.id} onPlay={()=>playSaved(item.id)}/>)}
+    </aside>}
+    <div className="instrument-workspace">
+    <header className="simple-header"><h1>Fretlab</h1><p>Click a fret to play and select a note.</p></header>
+    <section className="surface board-panel" aria-label="Fretboard">
+      <Board tuning={tuning} frets={frets} root={tonic}
+        positions={showScale?displayedPositions:[]} neighbors={[]} degreeMap={new Map(pitches.map((p,i)=>[p,scale.degrees[i]]))}
+        names={new Map(savedBar?tones(savedBar.pitch,savedBar.type).map((p,i)=>[p,spelled(savedBar.root,savedBar.type)[i]]):pitches.map((p,i)=>[p,scaleNames[i]]))} layers={layers}
+        detectionRoot={-1} selected={keys(selected)} playing={keys(playing)}
+        chordDegrees={chordDegrees}
+        voiced={keys(savedBar?.notes??(editingProgression?chordVoicing:activeBar?.notes??(showChord?chordVoicing:[])))} phraseMarks={emptyMarks} allowedChord={progressionScope??(showChord&&!wholeChord?keys(chordFitsScale?visibleNotes:activePositions.flatMap(inPosition)):undefined)}
+        allowedScale={showScale?keys(displayedScaleNotes):new Set()}
+        onNote={note=>{
+          void audio.preview(note.midi)
+          setSelected(previous=>previous.some(n=>noteKey(n)===noteKey(note))
+            ?previous.filter(n=>noteKey(n)!==noteKey(note)):[...previous,note])
+        }}/>
+    </section>
+    <Controls root={root} onRoot={pickRoot} scaleIndex={scaleIndex} onScale={pickScale}
+      scaleOn={scaleOn} chordOn={chordOn} wholeChord={wholeChord}
+      onWholeChord={()=>{audio.stop();resetVoicing();setWholeChord(!wholeChord)}}
+      onScaleOverlay={()=>{audio.stop();setScaleOn(progressionOn||!scaleOn);setProgressionOn(false)}}
+      onChordOverlay={()=>{
+        audio.stop()
+        const enabled=progressionOn||!chordOn
+        if(enabled&&!chord)pickDegree(degrees.findIndex(choices=>choices.length>0))
+        setChordOn(enabled);setProgressionOn(false)
+      }}
+      positions={[...positions].sort((a,b)=>a.anchor-b.anchor).map(p=>{
+        const notes=p.rows.flatMap(row=>row.notes).filter(n=>n.fret>=0&&n.fret<=frets)
+        const low=Math.min(...notes.map(n=>n.fret)),high=Math.max(...notes.map(n=>n.fret))
+        return {key:positionKey(p),label:'Position '+p.number+' · frets '+low+'–'+high}
+      }).concat({key:'all',label:'All positions'})}
+      position={editingProgression?activeBar.position:position||positionKey(currentPosition)}
+      onPosition={value=>{if(editingProgression)chooseProgressionPosition(value);else{audio.stop();resetVoicing();setPosition(value)}}}
+      canRandomize={editingProgression&&activeBar.choices.some(notes=>notes!==activeBar.notes&&isPlayableVoicing(notes))} onRandomize={randomizeChord}
+      extraNotes={pitches.length>core.length} onPlayScale={playScale}
+      degrees={degrees.map((choices,i)=>choices.length
+        ?choices.map(item=>({key:item.type.label,label:scaleNames[i]+item.type.suffix,detail:scale.degrees[i],inScale:item.inScale,typeName:item.type.label}))
+        :[{key:'',label:scaleNames[i],detail:scale.degrees[i]}])}
+      activeChord={chord?.type.label??''} chordLabel={editableChord?editableChord.label+editableChord.type.suffix:''} editingProgression={editingProgression} chordDegree={chordDegree} onDegree={pickDegree}
+      inversions={inversionChoices.map(item=>({key:String(item.pitch),label:item.label,detail:item.bass,count:item.voices.length,available:item.voices.length>0}))}
+      inversion={activeInversion?String(activeInversion.pitch):''}
+      onInversion={value=>{
+        audio.stop()
+        if(editingProgression){
+          const next=inversionChoices.find(item=>item.pitch===Number(value))?.voices[0]
+          if(next)saveBar(bar,activeBar.position,next)
+        }else{setBassChoice(Number(value));setVoiceIndex(0)}
+      }}
+      voicings={activeInversion?.voices.map(notes=>tuning.map((_,string)=>notes.find(n=>n.string===string)?.fret??'×').join(' '))??[]}
+      voicingIndex={activeInversion?.voices.indexOf(chordVoicing)??0}
+      onVoicing={index=>{
+        audio.stop()
+        if(editingProgression){
+          const next=activeInversion?.voices[index]
+          if(next)saveBar(bar,activeBar.position,next)
+        }else setVoiceIndex(index)
+      }}
+      omittedDegrees={chordVoicing.length?[...chordDegrees].filter(([pitch])=>!chordVoicing.some(n=>pc(n.midi)===pitch)).map(([,degree])=>degree):[]}
+      canPlayChord={chordVoicing.length>0} onPlayChord={()=>void audio.play([{notes:chordVoicing,at:0,duration:.9}],1,false)}
+      selectedCount={selected.length} onClear={()=>setSelected([])}
+      chordMatches={chordMatches.map(item=>({
+        key:item.root+':'+item.type.label,label:name(item.root)+item.type.suffix+(item.bassIndex>0?'/'+name(item.bass):'')+(item.missing.length?' · partial':'')
+      }))}
+      scaleMatches={scaleMatches.map(item=>({key:item.root+':'+item.index,label:name(item.root)+' '+item.type.label.toLowerCase()}))}
+      onChordMatch={pickChordMatch} onScaleMatch={pickScaleMatch}
+      onProgression={()=>{audio.stop();setBar(0);setEditingBar(undefined);setProgressionOn(!progressionOn)}}
+      progression={progressionOn?{
+        options:progressions.map(p=>({key:p.name,label:p.name,category:p.category,detail:p.summary})),preset,active:shownBar,savedSelection:savedPlayback?.id,
+        tempo:progressionTempo,loop:progressionLoop,mode:progressionMode,playing:playingProgression,onPlay:playProgression,
+        filter:voicingFilter,onFilter:filter=>{audio.stop();setVoicingFilter(filter)},
+        missingVoicings:plannedBars.filter(item=>!item.notes.length).length,spreadFallbacks:plannedBars.filter(item=>item.spreadFallback).length,
+        onMode:mode=>{if(mode!==progressionMode){audio.stop();setProgressionMode(mode)}},
+        canRandomize:plannedBars.some(item=>item.choices.some(notes=>notes!==item.notes&&isPlayableVoicing(notes))),onRandomize:randomizeProgression,
+        onTempo:tempo=>{audio.stop();setProgressionTempo(tempo)},
+        onLoop:()=>{setProgressionLoop(!progressionLoop);if(progressionPlaying||savedPlayback)audio.setLoop(!progressionLoop)},
+        bars:shownBars.map((item,i)=>({key:String(i),label:item.root+item.type.suffix,detail:item.numeral,notes:item.notes})),
+        onPreset:index=>{audio.stop();setPreset(index);setBar(0);setEditingBar(undefined)},
+        onBar:index=>{
+          audio.stop();setBar(index);setEditingBar(index);resetVoicing()
+          const notes=shownBars[index]?.notes
+          if(notes?.length)void audio.play([{notes,at:0,duration:.75}],.85,false)
+        }
+      }:undefined}/>
+    </div>
+  </main>
 }
+
 createRoot(document.getElementById('root')!).render(<App/>)

@@ -24,3 +24,16 @@ it('enumerates complete triad inversions with one pitch per string inside a posi
   assert.deepEqual(new Set(shapes.map(ns=>pc(Math.min(...ns.map(n=>n.midi))))),new Set([9,0,4]))
   assert.ok(shapes.every(ns=>ns.length===3&&new Set(ns.map(n=>n.string)).size===3&&ns.every(n=>n.fret>=5&&n.fret<=8)))
 })
+
+it('includes complete four-to-six string voicings with doubled chord tones for every Am inversion',()=>{
+  const tuning=tunings.Standard
+  const local=pentatonicPositions(tuning,22,9,true).find(p=>p.number===1&&p.anchor===5)!
+  const regions=positionRegions([local],22)
+  const notes=[9,0,4]
+  const triads=positionChordShapes(regions,notes,9)
+  const expanded=positionChordShapes(regions,notes,9,true)
+  assert.ok(expanded.length>triads.length*2)
+  for(const bass of notes)assert.ok(expanded.some(shape=>shape.length>3&&pc(Math.min(...shape.map(n=>n.midi)))===bass))
+  assert.ok(expanded.some(shape=>shape.length===6))
+  assert.ok(expanded.every(shape=>new Set(shape.map(n=>n.string)).size===shape.length))
+})
