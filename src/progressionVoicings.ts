@@ -17,13 +17,13 @@ export function progressionVoicings(tuning:number[], frets:number, root:number, 
   const three=filter.threeNotes||!!filter.strings
   let variants=[all]
   if(three&&all.length>3){
-    if(all.length!==4)return []
     const fifth=type.degrees.indexOf('5')
-    const hasSeventh=type.degrees.some(degree=>degree.endsWith('7'))
-    variants=[
+    const seventh=type.degrees.findIndex(degree=>degree.endsWith('7'))
+    const third=type.degrees.findIndex(degree=>degree==='3'||degree==='♭3'||degree==='4'||degree==='2')
+    variants=all.length===4?[
       ...(fifth>=0?[all.filter((_,i)=>i!==fifth)]:[]),
-      ...(hasSeventh?[all.slice(1)]:[]),
-    ]
+      ...(seventh>=0?[all.slice(1)]:[]),
+    ]:seventh>=0&&third>=0?[[all[third],all[seventh],all.at(-1)!]]:[]
   }
   return variants.flatMap(wanted=>voicings(tuning,frets,root,type,wanted,true)).filter(notes=>
     matchesNeck(notes,filter.neck) && matchesVoicingSpread(notes,filter.spread) &&
@@ -33,13 +33,13 @@ export function progressionVoicings(tuning:number[], frets:number, root:number, 
     .sort((a,b)=>Number(pc(Math.min(...b.map(n=>n.midi)))===root)-Number(pc(Math.min(...a.map(n=>n.midi)))===root))
 }
 
-function handFret(notes:Note[]) {
+export function voicingHandFret(notes:Note[]) {
   const frets=notes.filter(note=>note.fret>0).map(note=>note.fret)
   return frets.length?Math.min(...frets):1
 }
 const lowest=(notes:Note[])=>Math.min(...notes.map(n=>n.midi))
 function matchesNeck(notes:Note[],neck:VoicingFilter['neck']) {
-  const fret=handFret(notes)
+  const fret=voicingHandFret(notes)
   const region=fret<=5?'low':fret<=12?'middle':'high'
   return neck==='any'||neck===region
 }
@@ -80,7 +80,7 @@ export function isPlayableVoicing(notes:Note[]) {
 
 export function voicingMovement(from:Note[], to:Note[]) {
   if(!from.length||!to.length)return 0
-  const shift=Math.abs(handFret(from)-handFret(to))
+  const shift=Math.abs(voicingHandFret(from)-voicingHandFret(to))
   const sharedStrings=from.flatMap(a=>to.filter(b=>b.string===a.string).map(b=>Math.abs(b.fret-a.fret)))
   const fingerTravel=sharedStrings.reduce((sum,delta)=>sum+Math.min(delta,5),0)/Math.max(1,sharedStrings.length)
   const changedStrings=Math.max(from.length,to.length)-sharedStrings.length
@@ -92,18 +92,18 @@ export function nearbyProgressionVoicings(
 ) {
   if(!bars.length)return []
   const playable=bars.map(bar=>bar.choices.filter(isPlayableVoicing))
-  const startingFrets=[...new Set((playable.find(choices=>choices.length)??[]).map(handFret))].sort((a,b)=>a-b)
+  const startingFrets=[...new Set((playable.find(choices=>choices.length)??[]).map(voicingHandFret))].sort((a,b)=>a-b)
   const targetFret=startingFrets[Math.floor(random()*startingFrets.length)]??1
   const options=bars.map(({notes},index)=>{
     const nearby=playable[index].map(candidate=>{
       const {span,fingers}=grip(candidate)
-      const distance=Math.abs(targetFret-handFret(candidate))
+      const distance=Math.abs(targetFret-voicingHandFret(candidate))
       return {notes:candidate,cost:distance*.8+span*.23+fingers*.13+random()*.9}
     }).sort((a,b)=>a.cost-b.cost)
     const shortlist=nearby.slice(0,24)
-    const represented=new Set(shortlist.map(candidate=>handFret(candidate.notes)))
+    const represented=new Set(shortlist.map(candidate=>voicingHandFret(candidate.notes)))
     for(const candidate of nearby){
-      const fret=handFret(candidate.notes)
+      const fret=voicingHandFret(candidate.notes)
       if(!represented.has(fret)){shortlist.push(candidate);represented.add(fret)}
     }
     return shortlist.length?shortlist:[{notes,cost:0}]

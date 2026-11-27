@@ -110,3 +110,87 @@ it('keeps all four rhythm-changes bars playable on the top three strings with th
     assert.ok(choices.every(notes=>isPlayableVoicing(notes)&&notes.map(n=>n.string).join(',')==='3,4,5'&&Math.min(...notes.map(n=>n.fret))>=6))
   }
 })
+
+it('builds simpler, richer, and revoiced branches while retaining each chord root',async()=>{
+  const {progressionVariations}=await import('./progressionVariations')
+  const tuning=tunings.Standard
+  const base=[
+    {root:'C',pitch:0,type:chords[0],notes:[noteAt(tuning,1,3),noteAt(tuning,2,2),noteAt(tuning,3,0)]},
+    {root:'G',pitch:7,type:chords[9],notes:[noteAt(tuning,0,3),noteAt(tuning,1,2),noteAt(tuning,2,0),noteAt(tuning,5,1)]},
+  ]
+  const branches=progressionVariations(base,tuning,22)
+  assert.equal(branches.length,2)
+  branches.forEach((options,index)=>{
+    assert.ok(options.some(option=>option.kind==='Less color'))
+    assert.ok(options.some(option=>option.kind==='More color'))
+    assert.ok(options.some(option=>option.kind==='New voicing'))
+    assert.ok(options.every(option=>option.bar.pitch===base[index].pitch&&isPlayableVoicing(option.bar.notes)))
+  })
+})
+
+it('offers progression-length changes and re-rolls branches without changing the source',async()=>{
+  const {pickProgressionBranches,progressionFlowOptions,progressionVariations}=await import('./progressionVariations')
+  const tuning=tunings.Standard
+  const source=progressionChords('C',0).map((bar,i)=>({
+    ...bar,notes:progressionVoicings(tuning,22,bar.pitch,bar.type,defaultVoicingFilter)[0],
+  }))
+  const edits=progressionVariations(source,tuning,22,'C')
+  const pool=progressionFlowOptions(source,tuning,22,'C',edits)
+  const first=pickProgressionBranches(pool,()=>0)
+  const last=pickProgressionBranches(pool,()=>.99)
+  assert.deepEqual(first.map(item=>item.kind),['Add chord','Remove chord','Change color','Revoice'])
+  assert.equal(first[0].bars.length,source.length+1)
+  assert.equal(first[1].bars.length,source.length-1)
+  assert.ok(first[2].bars.some((bar,i)=>bar.type!==source[i].type))
+  assert.ok(first[3].bars.every((bar,i)=>bar.type===source[i].type))
+  assert.notDeepEqual(first,last)
+  assert.equal(source.length,4)
+  const single=source.slice(0,1)
+  assert.ok(!progressionFlowOptions(single,tuning,22,'C',edits).some(item=>item.kind==='Remove chord'))
+})
+
+it('retains sibling paths while expanding and laying out a multi-level graph',async()=>{
+  const {appendGraphNodes,graphPath,layoutProgressionGraph}=await import('./progressionGraph')
+  const make=(id:string,fret:number)=>({
+    id,kind:'Original' as const,detail:id,
+    bars:[{root:'C',pitch:0,type:chords[0],notes:[noteAt(tunings.Standard,0,fret)]}],
+  })
+  const first=appendGraphNodes(make('root',0),'root',[make('a',1),make('b',2)])
+  const second=appendGraphNodes(first,'a',[make('a1',3)])
+  const third=appendGraphNodes(second,'b',[make('b1',4)])
+  const tree=appendGraphNodes(third,'a',[make('duplicate',3),make('a2',5)])
+  assert.deepEqual(graphPath(tree,'a1').map(node=>node.id),['root','a','a1'])
+  assert.deepEqual(graphPath(tree,'b1').map(node=>node.id),['root','b','b1'])
+  const layout=layoutProgressionGraph(tree)
+  assert.equal(layout.points.length,6)
+  assert.equal(layout.links.length,5)
+  assert.equal(layout.points.find(point=>point.node.id==='a1')?.depth,2)
+})
+
+it('keeps graph branches on 6–5–4 and uses nearby three-note voicings',async()=>{
+  const {explorationFilter,progressionFlowOptions,progressionVariations}=await import('./progressionVariations')
+  const {voicingHandFret}=await import('./progressionVoicings')
+  const tuning=tunings.Standard
+  const filter={...defaultVoicingFilter,fingering:'fretted',strings:'0,1,2',threeNotes:true,neck:'middle'} as const
+  const source=progressionChords('F',19).map(bar=>({
+    ...bar,notes:progressionVoicings(tuning,22,bar.pitch,bar.type,filter)[0],
+  }))
+  assert.ok(source.every(bar=>bar.notes.length===3))
+  assert.equal(explorationFilter(source).strings,'0,1,2')
+  const edits=progressionVariations(source,tuning,22,'F',filter)
+  assert.ok(edits.flat().some(edit=>edit.kind==='More color'))
+  const flow=progressionFlowOptions(source,tuning,22,'F',edits,filter)
+  assert.ok(flow.some(branch=>branch.kind==='Add chord'))
+  assert.ok(flow.some(branch=>branch.kind==='Change color'))
+  for(const branch of flow){
+    for(const bar of branch.bars){
+      assert.equal(bar.notes.map(note=>note.string).join(','),'0,1,2')
+      assert.ok(voicingHandFret(bar.notes)>=6&&voicingHandFret(bar.notes)<=12)
+    }
+  }
+  for(let i=0;i<edits.length;i++){
+    for(const option of edits[i]){
+      assert.ok(Math.abs(voicingHandFret(option.bar.notes)-voicingHandFret(source[i].notes))<=3)
+    }
+  }
+})
